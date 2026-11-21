@@ -381,7 +381,24 @@ def run_stress(args, run_dir, depot_config, reward_config, agent_policies, model
             wins = [lab for k, lab, hib in metrics
                     if not np.isclose(a[k], p[k]) and ((a[k] > p[k]) if hib else (a[k] < p[k]))]
             print(f"  {scen:<22} {len(wins)}/{len(metrics)}  {', '.join(wins) if wins else '—'}")
+
+    print("\n" + "=" * 78)
+    print("AVERAGE — mean of the per-scenario values (every scenario weighted equally)")
+    groups = [("All scenarios", [name for name, _ in STRESS_SCENARIOS])]
+    groups += [(f"Age {int(m)} scenarios",
+                [name for name, d in STRESS_SCENARIOS if d["warmstart_age_mean"] == m])
+               for m in STRESS_AGE_MEANS]
+    for label, names in groups:
+        _print_table(f"{label} ({len(names)})", _mean_perf(scen_perf, names), cols)
     print()
+
+
+def _mean_perf(scen_perf, scenarios):
+    """{policy: {metric: mean over the given scenarios}}."""
+    policies = scen_perf[scenarios[0]].keys()
+    return {p: {k: float(np.mean([scen_perf[s][p][k] for s in scenarios]))
+                for k in scen_perf[scenarios[0]][p]}
+            for p in policies}
 
 
 def main():
