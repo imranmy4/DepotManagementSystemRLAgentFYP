@@ -63,9 +63,6 @@ class _SaveVecNormalize(BaseCallback):
         return True
 
 
-# Parallel eval envs (evaluation speed only; episodes are fixed by the eval seed).
-EVAL_ENVS = 10
-
 # Direct MaskablePPO constructor kwargs (net_arch is handled separately via policy_kwargs).
 PPO_KEYS = ["learning_rate", "n_steps", "batch_size", "n_epochs",
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef"]
@@ -99,6 +96,9 @@ def policy_setup(depot, reward, train_cfg):
         max_dist = env.crane_dist((0, 0, 0), (depot.n_blocks - 1, depot.n_bays - 1, depot.n_rows - 1))
         kwargs = dict(yard=(depot.n_blocks, depot.n_bays, depot.n_rows, depot.n_tiers),
                       max_dist=max(1, max_dist), slot_hidden=train_cfg.slot_hidden,
+                      slot_context=train_cfg.slot_context,
+                      slot_value_hidden=train_cfg.slot_value_hidden,
+                      slot_age_scale=train_cfg.slot_age_scale,
                       max_age=reward.max_age if reward.w_overdue > 0 else None)
         return SlotPolicy, kwargs, False
     if train_cfg.policy == "mlp":
@@ -180,7 +180,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     # from the training env before each eval; norm_reward is off there so the reported eval
     # reward is raw. callback_on_new_best snapshots the matching normalizer alongside
     # best_model so it is always evaluable.
-    eval_env = make_vec_env(depot, reward, EVAL_ENVS, norm_obs=norm_obs)
+    eval_env = make_vec_env(depot, reward, train_cfg.eval_envs, norm_obs=norm_obs)  # speed only
     eval_env.training = False
     eval_env.norm_reward = False
     save_best_vn = _SaveVecNormalize(vec_env, os.path.join(run_dir, "best_vec_normalize.pkl"))

@@ -120,10 +120,15 @@ class TrainConfig:
     # Policy network: "slot" = per-slot scoring (depot.policy.SlotPolicy, raw observations),
     # "mlp" = flat MLP over the normalised observation (net_arch).
     policy: str = "slot"
-    slot_hidden: int = 64
-    # Checkpoint evaluation: every eval_freq steps, on the same eval_episodes fixed episodes.
+    slot_hidden: int = 64          # hidden width of the per-stack / per-slot scorers
+    slot_context: int = 64         # size of the yard-summary context vector
+    slot_value_hidden: int = 256   # hidden width of the critic (two layers)
+    slot_age_scale: float = 6.0    # ages enter the network as log(1 + age) / scale (~log(1 + 365))
+    # Checkpoint evaluation: every eval_freq steps, on the same eval_episodes fixed episodes,
+    # spread over eval_envs parallel envs.
     eval_freq: int = 200_000
     eval_episodes: int = 50
+    eval_envs: int = 10
 
 
 def resolve_config(args=None, ini_path=None):
