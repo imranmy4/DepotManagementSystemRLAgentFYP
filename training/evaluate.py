@@ -17,9 +17,11 @@ Output:
      best on it, with the % difference and a ✓/✗.
   3. DETAILS — per-episode totals, retrieval block jumps, and yard shape.
 
-With --stress, every policy is instead run over STRESS_SCENARIOS (yard fill 0% to 95% x a
-young and an old age profile, ages long-tailed and sorted oldest-at-the-bottom), printing a summary table per scenario,
-overview matrices (rows = scenarios), and an Agent-vs-Planner line per scenario.
+With --stress, every policy is instead run over a grid of scenarios (fill levels x mean ages
+from [eval] in config.ini, ages long-tailed and sorted oldest-at-the-bottom), printing a summary
+table per scenario, overview matrices (rows = scenarios), an Agent-vs-Planner line per scenario
+and averages over all / per-age scenarios. Benchmark settings ([eval]) come from the current
+config.ini, with --<field> CLI overrides.
     python training/evaluate.py --stress
 """
 import os
@@ -34,7 +36,22 @@ from depot.config import load_run_config
 from depot.env import DepotEnv, DepotConfig
 from depot.inference import Policy
 
-N_EPISODES = 50
+
+@dataclasses.dataclass
+class EvalConfig:
+    """Benchmark settings ([eval] in config.ini)."""
+    n_episodes: int = 50           # episodes per policy in a plain evaluation
+    stress_n_episodes: int = 30    # episodes per policy per --stress scenario
+    # --stress grid: every fill level x every mean pre-filled age (comma-separated).
+    stress_fills: str = "0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,0.95"
+    stress_age_means: str = "30,90"
+    stress_age_max: float = 365.0  # cap on pre-filled ages in the --stress grid
+    # Planner baseline: the pyramid height cap drops this many tiers per ring towards the edge.
+    planner_profile_step: int = 1
+
+
+def _floats(text):
+    return [float(x) for x in str(text).split(",") if x.strip()]
 
 # Per-episode quantities collected by run_episode.
 METRIC_KEYS = ["reward", "inbound", "outbound", "crane_travel",
@@ -151,7 +168,7 @@ def run_episode(env, choose_action, seed):
     }
 
 
-def evaluate(choose_action, depot_config, reward_config, n_episodes=N_EPISODES):
+def evaluate(choose_action, depot_config, reward_config, n_episodes):
     """Run n_episodes (seeds 0..n-1); return per-episode samples for each metric."""
     env = DepotEnv(depot_config, reward_config=reward_config)
     acc = {k: [] for k in METRIC_KEYS}
@@ -283,25 +300,25 @@ def _verdict(perf, agent="Agent"):
     print(f"\n  Agent beats the best baseline on {wins} of {len(SUMMARY_COLS) - 1} operational metrics.")
 
 
-# Stress grid: fixed conditions (per-episode randomisation off), every policy, same seeds.
-# Fixed pre-fill levels with sorted, long-tailed ages (the conditions the agent is trained on).
-STRESS_AGE_MEANS = (30.0, 90.0)
-STRESS_SCENARIOS = [(f"fill {int(f * 100)}% age {int(m)}",
-                     dict(warmstart=f, warmstart_aged=0.0, warmstart_age_mean=m,
-                          warmstart_age_mean_max=0.0, warmstart_age_max=365))
-                    for m in STRESS_AGE_MEANS
-                    for f in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)]
-STRESS_N_EPISODES = 30
+def stress_scenarios(eval_cfg):
+    """[(name, DepotConfig overrides)]: fixed pre-fill levels with sorted, long-tailed ages
+    (the conditions the agent is trained on), per-episode randomisation off."""
+    return [(f"fill {int(round(f * 100))}% age {m:g}",
+             dict(warmstart=f, warmstart_aged=0.0, warmstart_age_mean=m,
+                  warmstart_age_mean_max=0.0, warmstart_age_max=eval_cfg.stress_age_max))
+            for m in _floats(eval_cfg.stress_age_means)
+            for f in _floats(eval_cfg.stress_fills)]
 
 
-def _baseline_policies():
+def _baseline_policies(eval_cfg):
     """Fresh baseline policies with a fixed tie-break RNG (recreate per scenario)."""
     rng = np.random.default_rng(0)
+    step = eval_cfg.planner_profile_step
     return {
         "Random":  lambda env, obs: random_action(env, rng),
         "FIFO":    lambda env, obs: fifo_action(env, rng),
         "Nearest": lambda env, obs: nearest_action(env, rng),
-        "Planner": lambda env, obs: planner_action(env, rng),
+        "Planner": lambda env, obs: planner_action(env, rng, step),
     }
 
 
@@ -335,29 +352,30 @@ def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
         print(f"{scen:<22}" + cells)
 
 
-def run_stress(args, run_dir, depot_config, reward_config, agent_policies, model_name):
-    n = args.episodes or STRESS_N_EPISODES
+def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_policies, model_name):
+    n = args.episodes or eval_cfg.stress_n_episodes
+    scenarios = stress_scenarios(eval_cfg)
     fixed = dataclasses.replace(depot_config, warmstart_max=0.0, warmstart_aged=0.0,
                                 demand_jitter=0)
     print("=" * 78)
-    print(f"STRESS TEST — {len(STRESS_SCENARIOS)} scenarios x "
+    print(f"STRESS TEST — {len(scenarios)} scenarios x "
           f"{n} episodes (same demand for every policy within a scenario)")
     print(f"  run:   {os.path.basename(run_dir)} / "
           f"{model_name or 'no model found — baselines only'}")
     print(f"  yard:  {_describe_yard(fixed)}; base demand in 0-{fixed.max_in} / "
           f"out 0-{fixed.max_out} per tick")
     print("  fill = pre-filled share of capacity; age = mean of the long-tailed pre-filled ages")
-    print("  (capped at 365), sorted per stack with the oldest at the bottom.")
+    print(f"  (capped at {eval_cfg.stress_age_max:g}), sorted per stack with the oldest at the bottom.")
     print("=" * 78)
 
     scen_perf = {}
     cols = [(k, lab, hib, fmt) for k, lab, _, hib, fmt in SUMMARY_COLS]
-    for i, (name, delta) in enumerate(STRESS_SCENARIOS, 1):
+    for i, (name, delta) in enumerate(scenarios, 1):
         depot = dataclasses.replace(fixed, **delta)
-        policies = {**_baseline_policies(), **agent_policies}
+        policies = {**_baseline_policies(eval_cfg), **agent_policies}
         _, perf = _run_all(policies, depot, reward_config, n)
         scen_perf[name] = perf
-        _print_table(f"[{i}/{len(STRESS_SCENARIOS)}] {name}  "
+        _print_table(f"[{i}/{len(scenarios)}] {name}  "
                      f"(mean occupancy {next(iter(perf.values()))['occ%']:.0f}%)", perf, cols)
         sys.stdout.flush()
 
@@ -381,14 +399,31 @@ def run_stress(args, run_dir, depot_config, reward_config, agent_policies, model
             wins = [lab for k, lab, hib in metrics
                     if not np.isclose(a[k], p[k]) and ((a[k] > p[k]) if hib else (a[k] < p[k]))]
             print(f"  {scen:<22} {len(wins)}/{len(metrics)}  {', '.join(wins) if wins else '—'}")
+
+    print("\n" + "=" * 78)
+    print("AVERAGE — mean of the per-scenario values (every scenario weighted equally)")
+    groups = [("All scenarios", [name for name, _ in scenarios])]
+    groups += [(f"Age {m:g} scenarios",
+                [name for name, d in scenarios if d["warmstart_age_mean"] == m])
+               for m in _floats(eval_cfg.stress_age_means)]
+    for label, names in groups:
+        _print_table(f"{label} ({len(names)})", _mean_perf(scen_perf, names), cols)
     print()
+
+
+def _mean_perf(scen_perf, scenarios):
+    """{policy: {metric: mean over the given scenarios}}."""
+    policies = scen_perf[scenarios[0]].keys()
+    return {p: {k: float(np.mean([scen_perf[s][p][k] for s in scenarios]))
+                for k in scen_perf[scenarios[0]][p]}
+            for p in policies}
 
 
 def main():
     ap = argparse.ArgumentParser(description="Compare the trained agent vs baselines.")
     ap.add_argument("--episodes", type=int, default=None,
-                    help=f"episodes per evaluation (default {N_EPISODES}; "
-                         f"{STRESS_N_EPISODES} per scenario with --stress)")
+                    help="episodes per evaluation (default: n_episodes, or "
+                         "stress_n_episodes per scenario with --stress, from [eval])")
     ap.add_argument("--run", default=None,
                     help="run id / path to evaluate (default: CURRENT pointer, else latest)")
     ap.add_argument("--stress", action="store_true",
@@ -397,7 +432,10 @@ def main():
     #   --warmstart 0.8 --warmstart_aged 1 --max_in 12 --max_out 8
     # Only change demand / initial-state fields; changing yard dimensions breaks the model.
     configloader.add_cli_args(ap, DepotConfig)
+    configloader.add_cli_args(ap, EvalConfig)
     args = ap.parse_args()
+    eval_cfg = configloader.apply_cli(
+        configloader.load_dataclass(EvalConfig, configloader.read_ini(), "eval"), args)
 
     run_dir = runs.resolve_run_dir(args.run)
     depot_config, reward_config = load_run_config(run_dir)
@@ -405,11 +443,11 @@ def main():
     agent_policies, model_name = make_agent_policies(depot_config, run_dir)
 
     if args.stress:
-        run_stress(args, run_dir, depot_config, reward_config, agent_policies, model_name)
+        run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_policies, model_name)
         return
 
-    n = args.episodes or N_EPISODES
-    policies = {**_baseline_policies(), **agent_policies}
+    n = args.episodes or eval_cfg.n_episodes
+    policies = {**_baseline_policies(eval_cfg), **agent_policies}
     results, perf = _run_all(policies, depot_config, reward_config, n)
 
     d = depot_config
