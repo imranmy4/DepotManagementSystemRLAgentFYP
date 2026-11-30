@@ -121,7 +121,7 @@ function overridePanel(order) {
   const chosen = !pick ? '<span class="muted">nothing chosen yet</span>'
     : pick.container ? `<b class="mono">${esc(pick.container.container_no)}</b> <span class="muted">${posLabel(pick.container.pos)}</span>`
     : `<b>${stackLabel(pick.stack)}</b>`;
-  return `<div class="override">
+  return `<div class="override-panel">
     <p>${outbound
       ? 'Click the container to release in the yard (open a block to see inside), or type its number.'
       : 'Click the stack to store on: a container in it, or an empty stack pad.'}</p>
@@ -275,14 +275,21 @@ for (const type of ['inbound', 'outbound']) {
 
 // ---------------------------------------------------------------------------- recent orders
 
+/** An "i" beside the status whose hover note says why the order was rejected or overridden. */
+function noteIcon(o) {
+  const note = o.reject_reason ? `Rejected: ${o.reject_reason}`
+    : o.override_reason ? `Override: ${o.override_reason}` : null;
+  return note ? ` <span class="info ${o.reject_reason ? 'rejected' : 'overridden'}" data-note="${esc(note)}">i</span>` : '';
+}
+
 function renderOrders(orders) {
   $('orders').innerHTML = orders.map(o => `<tr>
       <td>#${o.order_id}</td>
       <td><span class="badge ${o.type}">${o.type === 'inbound' ? 'in' : 'out'}</span></td>
-      <td><span class="badge ${o.status}">${o.status.replace('_', ' ')}</span>${o.override_reason ? ' <span class="badge override" title="' + esc(o.override_reason) + '">override</span>' : ''}</td>
+      <td><span class="badge ${o.status}">${o.status.replace('_', ' ')}</span>${noteIcon(o)}</td>
       <td class="mono">${esc(o.container_no)}</td>
       <td class="muted">${fmtTime(o.created_at)}</td>
-    </tr>${o.reject_reason ? `<tr><td></td><td colspan="4" class="reason">${esc(o.reject_reason)}</td></tr>` : ''}`)
+    </tr>`)
     .join('') || '<tr><td class="muted">No orders yet.</td></tr>';
 }
 
