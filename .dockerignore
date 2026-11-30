@@ -1,0 +1,10 @@
+# Build context = repo root; the image needs only pyproject.toml, uv.lock, depot/, deploy/api, deploy/web.
+*
+!pyproject.toml
+!uv.lock
+!depot/
+!deploy/api/
+!deploy/web/
+**/__pycache__
+**/*.pyc
+deploy/api/tests/
