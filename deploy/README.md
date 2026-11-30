@@ -19,7 +19,8 @@ deploy/
       order_queue.py   # Redis lists of order ids (outbound first, FIFO per type)
       worker.py        # the single worker: plans one order at a time
       db/              # models, session, seed (yard layout), operations (order flow)
-  docker-compose.yml   # postgres, redis; planned: api, web
+  web/                 # operator UI (no build step; Three.js vendored), served by the API at /
+  docker-compose.yml   # postgres, redis; planned: api
 ```
 Run from `deploy/api`: `python -m alembic upgrade head`, `python -m app.db.seed`,
-`python -m app.worker`. Planned: FastAPI endpoints, `web/` frontend.
+`python -m app.worker`, `uvicorn app.main:app` (API + UI at http://localhost:8000/).

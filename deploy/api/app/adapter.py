@@ -4,18 +4,27 @@ an order, and turns the decision into crane moves for operations.plan_moves.
     policy = load_policy(session)                  # deployed model + layout check
     moves = decide(session, policy, order)         # -> list[PlannedMove]
     plan_moves(session, order.order_id, moves)
+
+    yard = load_yard_config(session)               # layout + reward only, no network (API)
+    moves = plan_override(session, yard, order, container_no=... | stack=...)
+    override_order(session, order.order_id, moves, reason)
 """
+from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
 from sqlalchemy.orm import Session
 
 from depot import paths
-from depot.env import DepotEnv
+from depot.config import load_run_config
+from depot.env import DepotConfig, DepotEnv
 from depot.inference import Policy
+from depot.reward import RewardConfig
 
 from app.db.models import MoveType, Order, OrderType
-from app.db.operations import PlannedMove, crane_position, current_yard, db_now
+from app.db.operations import (
+    OperationError, PlannedMove, crane_position, current_yard, db_now, occupancy,
+)
 from app.db.seed import LayoutMismatch, layout_diff
 from app.settings import settings
 
@@ -26,6 +35,23 @@ DEPLOY_TICK = 15
 
 class NoValidAction(RuntimeError):
     """The order cannot be served in the current yard (outbound from empty, inbound into full)."""
+
+
+@dataclass(frozen=True)
+class YardConfig:
+    """The deployed model's yard and reward settings without the network: enough to rebuild the
+    env and plan relocations for an operator's choice."""
+    depot_config: DepotConfig
+    reward_config: RewardConfig
+
+
+def load_yard_config(session: Session) -> YardConfig:
+    """Config of the deployed model, checked against the database layout."""
+    depot_config, reward_config = load_run_config(paths.DEPLOY_MODEL_DIR)
+    diff = layout_diff(session, depot_config)
+    if diff:
+        raise LayoutMismatch(f"database layout does not match the deployed model: {diff}")
+    return YardConfig(depot_config, reward_config)
 
 
 def load_policy(session: Session) -> Policy:
@@ -42,7 +68,7 @@ def dwell_ticks(arrived_at: datetime, now: datetime, tick_seconds: int) -> int:
     return max(0, int((now - arrived_at).total_seconds() // tick_seconds))
 
 
-def build_env(session: Session, policy: Policy, order_type: OrderType) -> DepotEnv:
+def build_env(session: Session, policy: Policy | YardConfig, order_type: OrderType) -> DepotEnv:
     """DepotEnv holding the current yard, crane and order mode, ready for policy.act."""
     now = db_now(session)
     cfg = policy.depot_config
@@ -83,3 +109,35 @@ def decide(session: Session, policy: Policy, order: Order) -> list[PlannedMove]:
         raise NoValidAction("yard is full" if order.type == OrderType.INBOUND
                             else "no container in the yard")
     return action_to_moves(env, policy.act(env))
+
+
+def plan_override(session: Session, yard: Policy | YardConfig, order: Order, *,
+                  container_no: str | None = None,
+                  stack: tuple[int, int, int] | None = None) -> list[PlannedMove]:
+    """Crane moves for the operator's own choice: the stack to store an inbound container on, or
+    the container to release on an outbound order (relocations planned by the reshuffler).
+
+    The choice must pass the same feasibility mask as the policy's actions.
+    """
+    env = build_env(session, yard, order.type)
+    cfg, mask = env.config, env.action_masks()
+    if order.type == OrderType.INBOUND:
+        if stack is None:
+            raise OperationError("choose a stack for an inbound order")
+        bl, ba, r = stack
+        if not (0 <= bl < cfg.n_blocks and 0 <= ba < cfg.n_bays and 0 <= r < cfg.n_rows):
+            raise OperationError(f"no stack at {stack}")
+        action = env.encode_inbound(bl, ba, r)
+        if not mask[action]:
+            raise OperationError(f"stack {stack} is full")
+    else:
+        if container_no is None:
+            raise OperationError("choose a container for an outbound order")
+        where = {c: p for p, c in occupancy(session).items()}.get(container_no)
+        if where is None:
+            raise OperationError(f"{container_no} is not in the yard")
+        action = env.encode_outbound(*where)
+        if not mask[action]:
+            raise OperationError(f"{container_no} cannot be reached: not enough free slots outside "
+                                 "its stack for the containers on top of it")
+    return action_to_moves(env, action)

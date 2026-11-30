@@ -146,6 +146,12 @@ class Order(Base):
     # Policy that processed the order, e.g. "run_20261101-041443/best_model".
     decided_by: Mapped[str | None] = mapped_column(String(200))
     reject_reason: Mapped[str | None] = mapped_column(String(200))
+    # What the model proposed (store slot / slot of the container to release), kept when the
+    # operator overrides or rejects the plan.
+    model_slot_id: Mapped[int | None] = mapped_column(ForeignKey("slot.slot_id"))
+    model_container_no: Mapped[str | None] = mapped_column(ForeignKey("container.container_no"))
+    override_reason: Mapped[str | None] = mapped_column(String(200))
+    overridden_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     __table_args__ = (
@@ -155,6 +161,8 @@ class Order(Base):
                         name="done_is_complete"),
         CheckConstraint("status <> 'rejected' OR reject_reason IS NOT NULL",
                         name="rejected_has_reason"),
+        CheckConstraint("(override_reason IS NULL) = (overridden_at IS NULL)",
+                        name="override_has_reason"),
         Index("ix_orders_status", "status"),
         # Lookup of a container's arrival time.
         Index("ix_orders_container_completed", "container_no", "completed_at"),

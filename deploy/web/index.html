@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Container depot</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {"imports": {"three": "./vendor/three.module.js",
+                 "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"}}
+  </script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Container depot</h1>
+    <div id="stats" class="stats"></div>
+    <div id="conn" class="conn">connecting…</div>
+  </header>
+
+  <main>
+    <section class="yard">
+      <div id="yard3d"></div>
+      <div class="yard-tools">
+        <button id="view-3d" type="button">Whole yard</button>
+        <button id="view-top" type="button">Top view</button>
+        <span id="block-buttons" class="block-buttons" title="Open a block to look inside"></span>
+      </div>
+      <div id="legend" class="legend"></div>
+      <div id="tooltip" class="tooltip" hidden></div>
+    </section>
+
+    <aside>
+      <section class="card" id="current"></section>
+
+      <section class="card">
+        <h2>New order</h2>
+        <div class="tabs">
+          <button type="button" data-tab="inbound" class="active">Gate in</button>
+          <button type="button" data-tab="outbound">Gate out</button>
+        </div>
+        <form id="form-inbound" autocomplete="off">
+          <label>Container number
+            <input name="container_no" required placeholder="CSQU3054383" maxlength="11"
+                   pattern="[A-Za-z]{4}[0-9]{7}" title="4 letters + 7 digits (ISO 6346)">
+          </label>
+          <label>Truck <input name="truck_no" placeholder="optional"></label>
+          <label>Owner line <input name="owner_line" placeholder="optional"></label>
+          <button type="submit" class="primary">Queue gate-in</button>
+        </form>
+        <form id="form-outbound" autocomplete="off" hidden>
+          <p class="muted">The system picks which container is released.</p>
+          <label>Truck <input name="truck_no" placeholder="optional"></label>
+          <button type="submit" class="primary">Queue gate-out</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>Recent orders</h2>
+        <table id="orders"></table>
+      </section>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>
