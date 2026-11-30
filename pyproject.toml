@@ -28,10 +28,6 @@ dev = [
     "httpx2>=2.17.0",   # FastAPI/Starlette TestClient in the API tests
 ]
 
-[tool.uv]
-# Linux only: WSL for development, Linux images for deployment.
-environments = ["sys_platform == 'linux'"]
-
 [tool.setuptools.packages.find]
 include = ["depot*"]
 
