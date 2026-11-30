@@ -6,21 +6,28 @@ build-backend = "setuptools.build_meta"
 name = "depot"
 version = "0.1.0"
 description = "Container depot RL agent — core env, reward, reshuffler, config and inference"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 # Core = what both training and deployment need (inference loads SB3 models).
-# requirements.txt remains the pinned lock of the full dev environment.
+# Lower bounds = the versions the current models were trained with; uv.lock pins the rest.
 dependencies = [
-    "numpy",
-    "gymnasium",
-    "torch",
-    "stable-baselines3",
-    "sb3-contrib",
+    "numpy>=2.4",
+    "gymnasium>=1.2",
+    "torch>=2.12",
+    "stable-baselines3>=2.8",
+    "sb3-contrib>=2.8",
 ]
 
 [project.optional-dependencies]
-train = ["tensorboard", "tqdm", "rich", "pytest", "httpx"]   # httpx: FastAPI TestClient in the API tests
+train = ["tensorboard", "tqdm", "rich"]
 legacy = ["streamlit", "plotly", "pandas"]
 deploy = ["sqlalchemy>=2.0", "psycopg[binary]>=3.1", "alembic>=1.13", "pydantic-settings>=2", "redis>=5", "fastapi", "uvicorn[standard]"]
+
+[dependency-groups]
+dev = ["pytest", "httpx"]   # httpx: FastAPI TestClient in the API tests
+
+[tool.uv]
+# Linux only: WSL for development, Linux images for deployment.
+environments = ["sys_platform == 'linux'"]
 
 [tool.setuptools.packages.find]
 include = ["depot*"]
