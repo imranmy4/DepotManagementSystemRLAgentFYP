@@ -1,3 +1,25 @@
+# Development: `docker compose up -d` starts only postgres + redis (run the API / worker yourself).
+# Full system: `docker compose --profile app up -d --build` adds migrate (one-off: migrations +
+# seed), api (http://localhost:8000, also serves the web UI) and the single worker.
+# Never run the containerized worker next to a hand-started one or the Streamlit demo.
+
+x-app: &app
+  profiles: [app]
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: depot-app
+  environment:
+    POSTGRES_USER: ${POSTGRES_USER}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    POSTGRES_DB: ${POSTGRES_DB}
+    POSTGRES_HOST: postgres
+    REDIS_URL: redis://redis:6379/0
+    TICK_SECONDS: ${TICK_SECONDS:-86400}
+  volumes:
+    - ./model:/app/deploy/model:ro      # the promoted model; restart api/worker after promote.py
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:16
@@ -26,6 +48,32 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 10
+
+  migrate:
+    <<: *app
+    command: ["sh", "-c", "alembic upgrade head && python -m app.db.seed"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 5
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
 
 volumes:
   pgdata:
