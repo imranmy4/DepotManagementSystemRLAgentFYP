@@ -3,11 +3,13 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app import order_queue
+from app.adapter import YardConfig, plan_override
 from app.db import operations
 from app.db.models import Order, OrderStatus
-from app.deps import get_redis, get_session
+from app.deps import get_redis, get_session, get_yard_config
 from app.schemas import (
-    InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, Position, RejectIn,
+    InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, OverrideIn, Position,
+    RejectIn,
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -25,7 +27,8 @@ def order_detail(session: Session, order: Order) -> OrderDetailOut:
                      from_pos=_pos(slots.get(m.from_slot_id)), to_pos=_pos(slots.get(m.to_slot_id)),
                      crane_travel=m.crane_travel, done_at=m.done_at)
              for m in operations.order_moves(session, order.order_id)]
-    return OrderDetailOut(**OrderOut.model_validate(order).model_dump(), moves=moves)
+    return OrderDetailOut(**OrderOut.model_validate(order).model_dump(),
+                          model_pos=_pos(slots.get(order.model_slot_id)), moves=moves)
 
 
 @router.post("/inbound", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
@@ -78,3 +81,20 @@ def reject(order_id: int, body: RejectIn, session: Session = Depends(get_session
     order = operations.reject_order(session, order_id, body.reason)
     session.commit()
     return order
+
+
+@router.post("/{order_id}/override", response_model=OrderDetailOut)
+def override(order_id: int, body: OverrideIn, session: Session = Depends(get_session),
+             yard: YardConfig = Depends(get_yard_config)):
+    """Replace the plan of the order in progress with the operator's choice (a container to
+    release, or a stack to store on), before any of its moves is confirmed. The relocations
+    are planned as for the model's own choices; the model's proposal is kept on the order."""
+    order = session.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"order {order_id} not found")
+    stack = None if body.stack is None else (body.stack.block, body.stack.bay, body.stack.row)
+    container_no = body.container_no.strip().upper() if body.container_no else None
+    moves = plan_override(session, yard, order, container_no=container_no, stack=stack)
+    operations.override_order(session, order_id, moves, body.reason)
+    session.commit()
+    return order_detail(session, order)

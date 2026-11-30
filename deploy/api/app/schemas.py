@@ -18,6 +18,20 @@ class RejectIn(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
+class StackIn(BaseModel):
+    block: int
+    bay: int
+    row: int
+
+
+class OverrideIn(BaseModel):
+    """Operator's own choice: `container_no` to release (outbound) or `stack` to store on
+    (inbound), and why."""
+    reason: str = Field(min_length=1, max_length=200)
+    container_no: str | None = None
+    stack: StackIn | None = None
+
+
 class OrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -28,6 +42,9 @@ class OrderOut(BaseModel):
     truck_no: str | None
     decided_by: str | None
     reject_reason: str | None
+    model_container_no: str | None      # container the model chose to release (outbound)
+    override_reason: str | None
+    overridden_at: datetime | None
     created_at: datetime
     completed_at: datetime | None
 
@@ -53,6 +70,7 @@ class MoveOut(BaseModel):
 
 
 class OrderDetailOut(OrderOut):
+    model_pos: Position | None          # slot the model chose (store target / released container)
     moves: list[MoveOut]
 
 

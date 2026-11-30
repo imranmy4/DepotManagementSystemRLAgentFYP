@@ -35,6 +35,9 @@ main { flex: 1; display: grid; grid-template-columns: 1fr 400px; min-height: 0; 
 #yard3d { position: absolute; inset: 0; }
 #yard3d canvas { display: block; }
 .yard-tools { position: absolute; top: 12px; left: 12px; display: flex; gap: 6px; }
+.block-buttons { display: flex; gap: 4px; margin-left: 8px; }
+.block-buttons button { width: 34px; padding: 6px 0; font-weight: 600; }
+.block-buttons button.active { border-color: #39d0ff; color: #39d0ff; }
 .legend { position: absolute; left: 12px; bottom: 12px; background: rgba(22,27,34,.9);
           border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 12px; }
 .legend div { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
@@ -78,3 +81,10 @@ td.reason { color: var(--bad); font-size: 11px; }
 .toast { position: fixed; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: 8px;
          background: var(--panel-2); border: 1px solid var(--line); max-width: 380px; }
 .toast.ok { border-color: var(--ok); } .toast.bad { border-color: var(--bad); }
+
+.row-buttons { display: flex; gap: 6px; }
+.override { border: 1px dashed #39d0ff; border-radius: 8px; padding: 10px; }
+.override p { margin: 0 0 8px; }
+.override input { margin-bottom: 8px; }
+.override-note { border-left: 3px solid #39d0ff; padding: 4px 8px; margin-bottom: 10px; font-size: 12px; }
+.badge.override { color: #39d0ff; }

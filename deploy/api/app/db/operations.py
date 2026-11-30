@@ -4,7 +4,9 @@ container locations.
 Order flow:
     create_inbound_order / create_outbound_order   -> queued
     start_order (worker picks it up)               -> in_progress
-    plan_moves (crane instructions from the policy) -> move_log rows, status planned
+    plan_moves (crane instructions from the policy) -> move_log rows, status planned;
+                                                       the model's proposal is kept on the order
+    override_order (operator's own choice, before any move is confirmed) -> planned moves replaced
     confirm_move (operator confirms each move, in order) -> locations updated; the last
                                                            move completes the order
     reject_order (before any move is confirmed, with a reason) -> rejected
@@ -214,18 +216,10 @@ def start_order(session: Session, order_id: int, decided_by: str) -> Order:
     return order
 
 
-def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> list[MoveLog]:
-    """Store the crane instructions of an in-progress order as planned moves.
-
-    Inbound: exactly one store. Outbound: relocations, then one retrieve. The whole sequence is
-    checked against the current yard; an outbound order gets the retrieved container's number.
-    """
-    order = _lock_order(session, order_id)
-    if order.status != OrderStatus.IN_PROGRESS:
-        raise OperationError(f"order {order_id} is {order.status.value}, not in_progress")
-    if order_moves(session, order_id):
-        raise OperationError(f"order {order_id} already has moves")
-
+def _write_moves(session: Session, order: Order, moves: list[PlannedMove]) -> list[MoveLog]:
+    """Validate a crane sequence for `order` against the current yard and store it as planned
+    moves. Inbound: exactly one store. Outbound: relocations, then one retrieve; the order gets
+    the retrieved container's number."""
     types = [m.move_type for m in moves]
     if order.type == OrderType.INBOUND and types != [MoveType.STORE]:
         raise OperationError("an inbound order needs exactly one store move")
@@ -241,7 +235,7 @@ def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> lis
         cno = order.container_no if m.move_type == MoveType.STORE else occupied[m.from_pos]
         _apply(occupied, m.from_pos, m.to_pos, cno)
         rows.append(MoveLog(
-            order_id=order_id, seq=seq, move_type=m.move_type, container_no=cno,
+            order_id=order.order_id, seq=seq, move_type=m.move_type, container_no=cno,
             from_slot_id=_slot_id(session, m.from_pos) if m.from_pos else None,
             to_slot_id=_slot_id(session, m.to_pos) if m.to_pos else None,
             crane_travel=m.crane_travel))
@@ -249,6 +243,54 @@ def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> lis
     if order.type == OrderType.OUTBOUND:
         order.container_no = rows[-1].container_no
     session.add_all(rows)
+    session.flush()
+    return rows
+
+
+def _target_slot(rows: list[MoveLog]) -> int:
+    """Slot the order is about: where the container is stored, or where the released one stood."""
+    last = rows[-1]
+    return last.to_slot_id if last.move_type == MoveType.STORE else last.from_slot_id
+
+
+def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> list[MoveLog]:
+    """Store the policy's crane instructions for an in-progress order as planned moves, and keep
+    its choice on the order (model_slot_id / model_container_no) for later comparison."""
+    order = _lock_order(session, order_id)
+    if order.status != OrderStatus.IN_PROGRESS:
+        raise OperationError(f"order {order_id} is {order.status.value}, not in_progress")
+    if order_moves(session, order_id):
+        raise OperationError(f"order {order_id} already has moves")
+    rows = _write_moves(session, order, moves)
+    order.model_slot_id = _target_slot(rows)
+    if order.type == OrderType.OUTBOUND:
+        order.model_container_no = rows[-1].container_no
+    session.flush()
+    return rows
+
+
+def override_order(session: Session, order_id: int, moves: list[PlannedMove],
+                   reason: str) -> list[MoveLog]:
+    """Replace the planned moves of an in-progress order with the operator's own choice.
+
+    Only before any move is confirmed; the model's proposal stays on the order and the reason
+    is recorded.
+    """
+    order = _lock_order(session, order_id)
+    if order.status != OrderStatus.IN_PROGRESS:
+        raise OperationError(f"order {order_id} is {order.status.value}, not in_progress")
+    if not reason.strip():
+        raise OperationError("an override needs a reason")
+    old = order_moves(session, order_id)
+    if any(m.status == MoveStatus.DONE for m in old):
+        raise OperationError(f"order {order_id} already has confirmed moves")
+    for m in old:
+        session.delete(m)
+    session.flush()
+    rows = _write_moves(session, order, moves)
+    now = db_now(session)           # before setting the pair: the query autoflushes the order
+    order.override_reason = reason.strip()[:200]
+    order.overridden_at = now
     session.flush()
     return rows
 
