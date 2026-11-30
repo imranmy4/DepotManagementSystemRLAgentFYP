@@ -1,9 +1,11 @@
 """HTTP API of the depot system: orders, crane moves and the yard view."""
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.db.operations import OperationError
 from app.routers import moves, orders, yard
+from app.settings import DEPLOY_DIR
 
 app = FastAPI(title="Container depot API")
 app.include_router(orders.router)
@@ -19,3 +21,6 @@ def operation_error(request: Request, exc: OperationError):
 def health():
     """Liveness check."""
     return {"status":"ok"}
+
+# Operator web UI; mounted last so the API routes above take precedence over "/".
+app.mount("/", StaticFiles(directory=DEPLOY_DIR / "web", html=True), name="web")
