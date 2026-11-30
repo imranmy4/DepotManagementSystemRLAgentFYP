@@ -76,15 +76,22 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 td { padding: 5px 4px; border-top: 1px solid var(--line); vertical-align: top; }
-td.reason { color: var(--bad); font-size: 11px; }
 
 .toast { position: fixed; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: 8px;
          background: var(--panel-2); border: 1px solid var(--line); max-width: 380px; }
 .toast.ok { border-color: var(--ok); } .toast.bad { border-color: var(--bad); }
 
 .row-buttons { display: flex; gap: 6px; }
-.override { border: 1px dashed #39d0ff; border-radius: 8px; padding: 10px; }
-.override p { margin: 0 0 8px; }
-.override input { margin-bottom: 8px; }
+.override-panel { border: 1px dashed #39d0ff; border-radius: 8px; padding: 10px; }
+.override-panel p { margin: 0 0 8px; }
+.override-panel input { margin-bottom: 8px; }
 .override-note { border-left: 3px solid #39d0ff; padding: 4px 8px; margin-bottom: 10px; font-size: 12px; }
-.badge.override { color: #39d0ff; }
+
+.info { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px;
+        margin-left: 4px; border-radius: 50%; border: 1px solid currentColor; font: italic bold 11px Georgia, serif;
+        cursor: help; vertical-align: middle; }
+.info.rejected { color: var(--bad); } .info.overridden { color: #39d0ff; }
+.info:hover::after { content: attr(data-note); position: absolute; top: 135%; left: 50%;
+        transform: translateX(-50%); z-index: 5; width: max-content; max-width: 220px;
+        background: var(--panel-2); color: var(--text); border: 1px solid currentColor; border-radius: 6px;
+        padding: 5px 8px; font: 12px/1.35 system-ui, sans-serif; white-space: normal; }
