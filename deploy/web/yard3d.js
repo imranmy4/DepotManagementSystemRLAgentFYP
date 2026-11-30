@@ -56,7 +56,8 @@ function owned(obj) { obj.userData.owned = true; return obj; }
 const stackKey = p => `${p.block},${p.bay},${p.row}`;
 
 export class YardView {
-  /** Callbacks: onHover(container|null, x, y), onPick({container}|{stack}), onBlock(blockId). */
+  /** Callbacks: onHover(container|null, x, y), onPick({container}|{stack}), onBlock(blockId).
+   *  setPick(mode, picked) shows `picked` = {container?, stack?}. */
   constructor(el, { onHover, onPick, onBlock }) {
     this.el = el;
     Object.assign(this, { onHover, onPick, onBlock });
@@ -144,9 +145,8 @@ export class YardView {
     return { x: o.x + block.num_bays * (BAY - p.bay) / 2, z: o.z + block.num_rows * (ROW - p.row) / 2 };
   }
 
-  /** Centre of a slot in world coordinates; a missing position is the gate. */
+  /** Centre of a slot in world coordinates. */
   point(p) {
-    if (!p) return this.gate.clone();
     const b = this.blocks[p.block], o = this.corner(b), s = this.pitch(p.block);
     return new THREE.Vector3(o.x + p.bay * s.bay + LEN / 2, p.tier * s.tier + HGT / 2,
                              o.z + p.row * s.row + WID / 2);
@@ -225,19 +225,10 @@ export class YardView {
           this.layout.add(t);
         }
       }
-      const n = this.origin(b);       // bounds and gate use normal spacing, so they never move
+      const n = this.origin(b);       // bounds use normal spacing, so they never move
       box.expandByPoint(new THREE.Vector3(n.x, 0, n.z));
       box.expandByPoint(new THREE.Vector3(n.x + b.num_bays * BAY, b.num_tiers * HGT, n.z + b.num_rows * ROW));
     }
-    const c = box.getCenter(new THREE.Vector3());
-    this.gate = new THREE.Vector3(box.min.x - 16, HGT / 2, c.z);
-    const gate = owned(new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 10),
-                                      new THREE.MeshLambertMaterial({ color: '#58a6ff' })));
-    gate.position.set(this.gate.x, 0.1, this.gate.z);
-    const gl = owned(label('GATE', '#58a6ff', 3));
-    gl.position.set(this.gate.x, 3, this.gate.z);
-    this.layout.add(gate, gl);
-    box.expandByPoint(this.gate);
     this.bounds = box;
   }
 
@@ -282,28 +273,31 @@ export class YardView {
     if (!order) return;
     const planned = order.moves.filter(m => m.status !== 'done');
     planned.forEach((m, i) => {
-      const next = i === 0, a = this.point(m.from_pos), b = this.point(m.to_pos);
-      const lift = Math.max(a.y, b.y) + HGT * 2 + a.distanceTo(b) * 0.08;
-      const curve = new THREE.QuadraticBezierCurve3(a, new THREE.Vector3((a.x + b.x) / 2, lift, (a.z + b.z) / 2), b);
-      const path = owned(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, next ? 0.28 : 0.12, 8),
-        new THREE.MeshBasicMaterial({ color: next ? NEXT_COLOR : '#8b949e', transparent: !next, opacity: next ? 1 : .5 })));
-      this.overlay.add(path);
-      const color = next ? NEXT_COLOR : '#8b949e';
+      const next = i === 0, color = next ? NEXT_COLOR : '#8b949e';
+      const slot = m.to_pos ?? m.from_pos;          // where the step's number is shown
+      // Relocations get an arc between the two stacks; stores and releases only mark their stack.
+      if (m.from_pos && m.to_pos) {
+        const a = this.point(m.from_pos), b = this.point(m.to_pos);
+        const lift = Math.max(a.y, b.y) + HGT * 2 + a.distanceTo(b) * 0.08;
+        const curve = new THREE.QuadraticBezierCurve3(a, new THREE.Vector3((a.x + b.x) / 2, lift, (a.z + b.z) / 2), b);
+        this.overlay.add(owned(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, next ? 0.28 : 0.12, 8),
+          new THREE.MeshBasicMaterial({ color, transparent: !next, opacity: next ? 1 : .5 }))));
+      }
       if (next) for (const p of [m.from_pos, m.to_pos]) if (p) this.pin(p, color, top);
       const n = owned(label(String(m.seq + 1), color, next ? 3 : 2.2));
-      n.position.copy(m.to_pos ? this.point(m.to_pos) : b).setY((m.to_pos ? top + 5 : HGT * 3));
+      n.position.copy(this.point(slot)).setY(top + 5);
       this.overlay.add(n);
       if (!next) return;
       if (m.from_pos) {
         const src = owned(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(LEN * 1.06, HGT * 1.06, WID * 1.1)),
                                                  new THREE.LineBasicMaterial({ color: NEXT_COLOR })));
-        src.position.copy(a);
+        src.position.copy(this.point(m.from_pos));
         this.overlay.add(src);
       }
       if (m.to_pos) {
         const dst = owned(new THREE.Mesh(new THREE.BoxGeometry(LEN * 0.97, HGT * 0.95, WID * 0.92),
           new THREE.MeshLambertMaterial({ color: TARGET_COLOR, transparent: true, opacity: .45 })));
-        dst.position.copy(b);
+        dst.position.copy(this.point(m.to_pos));
         this.overlay.add(dst);
       }
     });
@@ -318,8 +312,8 @@ export class YardView {
     group.add(stick);
   }
 
-  /** Outline of the operator's pick: the chosen container, or the chosen stack with a ghost
-   *  where the new container would go. */
+  /** Outline of the operator's pick: the chosen container and/or the chosen stack, with a ghost
+   *  where a container would go on it. */
   buildSelection() {
     clear(this.selection);
     if (!this.picked || !this.blocks) return;
@@ -330,7 +324,8 @@ export class YardView {
       box.position.copy(this.point(this.picked.container.pos));
       this.selection.add(box);
       this.pin(this.picked.container.pos, PICK_COLOR, this.top(), this.selection);
-    } else if (this.picked.stack) {
+    }
+    if (this.picked.stack) {
       const s = this.picked.stack, tier = this.heights[stackKey(s)] ?? 0;
       const ghost = owned(new THREE.Mesh(new THREE.BoxGeometry(LEN * 0.97, HGT * 0.95, WID * 0.92),
         new THREE.MeshLambertMaterial({ color: PICK_COLOR, transparent: true, opacity: .5 })));

@@ -90,8 +90,13 @@ td { padding: 5px 4px; border-top: 1px solid var(--line); vertical-align: top; }
 .info { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px;
         margin-left: 4px; border-radius: 50%; border: 1px solid currentColor; font: italic bold 11px Georgia, serif;
         cursor: help; vertical-align: middle; }
-.info.rejected { color: var(--bad); } .info.overridden { color: #39d0ff; }
+.info.rejected { color: var(--bad); } .info.overridden { color: #39d0ff; } .info.corrected { color: var(--warn); }
 .info:hover::after { content: attr(data-note); position: absolute; top: 135%; left: 50%;
         transform: translateX(-50%); z-index: 5; width: max-content; max-width: 220px;
         background: var(--panel-2); color: var(--text); border: 1px solid currentColor; border-radius: 6px;
         padding: 5px 8px; font: 12px/1.35 system-ui, sans-serif; white-space: normal; }
+
+.badge.correction { color: var(--warn); }
+#corr-state p { margin: 0 0 8px; }
+#corr-state input { margin-bottom: 8px; }
+.warn { color: var(--warn); font-size: 12px; }

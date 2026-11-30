@@ -34,6 +34,7 @@ TIMESTAMP = DateTime(timezone=True)
 class OrderType(str, enum.Enum):
     INBOUND = "inbound"
     OUTBOUND = "outbound"
+    CORRECTION = "correction"   # operator records a move made outside the system
 
 
 class OrderStatus(str, enum.Enum):
@@ -152,6 +153,8 @@ class Order(Base):
     model_container_no: Mapped[str | None] = mapped_column(ForeignKey("container.container_no"))
     override_reason: Mapped[str | None] = mapped_column(String(200))
     overridden_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # Why a correction was recorded (e.g. "weekend housekeeping").
+    note: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     __table_args__ = (
@@ -163,6 +166,7 @@ class Order(Base):
                         name="rejected_has_reason"),
         CheckConstraint("(override_reason IS NULL) = (overridden_at IS NULL)",
                         name="override_has_reason"),
+        CheckConstraint("type <> 'correction' OR note IS NOT NULL", name="correction_has_note"),
         Index("ix_orders_status", "status"),
         # Lookup of a container's arrival time.
         Index("ix_orders_container_completed", "container_no", "completed_at"),
