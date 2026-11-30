@@ -11,6 +11,9 @@ Order flow:
                                                            move completes the order
     reject_order (before any move is confirmed, with a reason) -> rejected
 
+Corrections (a move made outside the system, e.g. weekend housekeeping):
+    record_correction -> a done order of type correction with one done relocate move
+
 Every function works inside the caller's transaction and flushes but never commits.
 Timestamps come from the database clock (transaction start time).
 Positions are (block, bay, row, tier) tuples, as in the env.
@@ -221,6 +224,8 @@ def _write_moves(session: Session, order: Order, moves: list[PlannedMove]) -> li
     moves. Inbound: exactly one store. Outbound: relocations, then one retrieve; the order gets
     the retrieved container's number."""
     types = [m.move_type for m in moves]
+    if order.type == OrderType.CORRECTION and types != [MoveType.RELOCATE]:
+        raise OperationError("a correction is exactly one relocate move")
     if order.type == OrderType.INBOUND and types != [MoveType.STORE]:
         raise OperationError("an inbound order needs exactly one store move")
     if order.type == OrderType.OUTBOUND and (
@@ -358,4 +363,41 @@ def reject_order(session: Session, order_id: int, reason: str) -> Order:
     if order.type == OrderType.OUTBOUND:
         order.container_no = None
     session.flush()
+    return order
+
+
+def record_correction(session: Session, container_no: str, stack: tuple[int, int, int],
+                      note: str) -> Order:
+    """Record that `container_no` was moved outside the system onto `stack` (placed on top).
+
+    Stored as a correction order with one relocate move, confirmed at once, so the location
+    history and move log stay complete. The container keeps its yard arrival time (dwell).
+    Only the top container of a stack can be moved, and only while the crane has no order in
+    progress: a buried container is corrected by recording the ones above it first.
+    """
+    if not note.strip():
+        raise OperationError("a correction needs a note")
+    busy = order_in_progress(session)
+    if busy is not None:
+        raise OperationError(f"the crane is working on order {busy.order_id}; "
+                             "record corrections when it is free")
+    occupied = occupancy(session)
+    src = next((p for p, c in occupied.items() if c == container_no), None)
+    if src is None:
+        raise OperationError(f"{container_no} is not in the yard")
+    block = session.get(YardBlock, stack[0])
+    if block is None or not (0 <= stack[1] < block.num_bays and 0 <= stack[2] < block.num_rows):
+        raise OperationError(f"no stack at {stack}")
+    height = sum(1 for p in occupied if p[:3] == tuple(stack))
+    if height >= block.num_tiers:
+        raise OperationError(f"stack {stack} is full")
+    dst = (*stack, height)
+    _check_move(occupied, src, dst)     # before anything is written
+
+    order = Order(type=OrderType.CORRECTION, status=OrderStatus.IN_PROGRESS,
+                  container_no=container_no, note=note.strip()[:200])
+    session.add(order)
+    session.flush()
+    rows = _write_moves(session, order, [PlannedMove(MoveType.RELOCATE, src, dst)])
+    confirm_move(session, rows[0].move_id)
     return order

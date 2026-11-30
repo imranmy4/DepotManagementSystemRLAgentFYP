@@ -32,6 +32,13 @@ class OverrideIn(BaseModel):
     stack: StackIn | None = None
 
 
+class CorrectionIn(BaseModel):
+    """A move made outside the system: `container_no` now sits on top of `stack`."""
+    container_no: str
+    stack: StackIn
+    note: str = Field(min_length=1, max_length=200)
+
+
 class OrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -45,6 +52,7 @@ class OrderOut(BaseModel):
     model_container_no: str | None      # container the model chose to release (outbound)
     override_reason: str | None
     overridden_at: datetime | None
+    note: str | None                    # reason of a correction
     created_at: datetime
     completed_at: datetime | None
 

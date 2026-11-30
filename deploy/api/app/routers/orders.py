@@ -8,8 +8,8 @@ from app.db import operations
 from app.db.models import Order, OrderStatus
 from app.deps import get_redis, get_session, get_yard_config
 from app.schemas import (
-    InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, OverrideIn, Position,
-    RejectIn,
+    CorrectionIn, InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, OverrideIn,
+    Position, RejectIn,
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -50,6 +50,17 @@ def create_outbound(body: OutboundOrderIn, session: Session = Depends(get_sessio
     session.commit()
     order_queue.submit(r, order.order_id, order.type)
     return order
+
+
+@router.post("/correction", response_model=OrderDetailOut, status_code=status.HTTP_201_CREATED)
+def create_correction(body: CorrectionIn, session: Session = Depends(get_session)):
+    """Record a move made outside the system (e.g. weekend housekeeping): the container now sits
+    on top of `stack`. Only the top container of its stack, and only while the crane is free."""
+    s = body.stack
+    order = operations.record_correction(session, body.container_no.strip().upper(),
+                                         (s.block, s.bay, s.row), body.note)
+    session.commit()
+    return order_detail(session, order)
 
 
 @router.get("", response_model=list[OrderOut])

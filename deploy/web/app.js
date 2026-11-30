@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const posLabel = p => p ? `${blockName(p.block)} · bay ${p.bay + 1} · row ${p.row + 1} · tier ${p.tier + 1}` : 'gate';
+const posLabel = p => p ? `${blockName(p.block)} · bay ${p.bay + 1} · row ${p.row + 1} · tier ${p.tier + 1}` : 'truck';
 
 function fmtTime(iso) {
   if (!iso) return '';
@@ -100,18 +100,31 @@ const MOVE_TEXT = { store: 'Store', relocate: 'Relocate', retrieve: 'Release' };
 let mode = null, pick = null, reason = '';
 let currentKey = null, current = null, lastQueued = 0;
 
+/** Which clicks in the yard mean something: an override's choice while overriding, otherwise
+ *  the correction's container then stack while the correction tab is open. */
+function syncPick() {
+  if (mode === 'override') view.setPick(current?.type === 'outbound' ? 'container' : 'stack', pick);
+  else if (activeTab === 'correction') view.setPick(corr.container ? 'stack' : 'container', corr);
+  else view.setPick(null, null);
+}
+
 function setMode(m) {
   mode = m; pick = null; reason = '';
-  const pickMode = m === 'override' ? (current?.type === 'outbound' ? 'container' : 'stack') : null;
-  view.setPick(pickMode, null);
+  syncPick();
   renderCurrent(current, lastQueued, true);
 }
 
 function setPick(choice) {
-  if (mode !== 'override') return;
-  pick = choice;
-  view.setPick(view.pickMode, choice);
-  renderCurrent(current, lastQueued, true);
+  if (mode === 'override') {
+    pick = choice;
+    syncPick();
+    renderCurrent(current, lastQueued, true);
+  } else if (activeTab === 'correction') {
+    if (choice.container) corr.container = choice.container;
+    if (choice.stack) corr.stack = choice.stack;
+    syncPick();
+    renderCorrection();
+  }
 }
 
 function stackLabel(s) { return `${blockName(s.block)} · bay ${s.bay + 1} · row ${s.row + 1}`; }
@@ -148,7 +161,7 @@ function overrideNote(order) {
 
 function renderCurrent(order, queued, force = false) {
   if (mode && (!order || order.order_id !== current?.order_id)) {
-    mode = null; pick = null; reason = ''; view.setPick(null, null);
+    mode = null; pick = null; reason = ''; syncPick();
   }
   const key = JSON.stringify([order, queued, mode, pick]);
   if (!force && key === currentKey) return;
@@ -164,7 +177,7 @@ function renderCurrent(order, queued, force = false) {
   }
   const next = order.moves.find(m => m.status !== 'done');
   const anyDone = order.moves.some(m => m.status === 'done');
-  if (anyDone && mode) { mode = null; view.setPick(null, null); }
+  if (anyDone && mode) { mode = null; syncPick(); }
   const container = order.container_no || order.moves.at(-1)?.container_no;
   const steps = order.moves.map(m => {
     const cls = m.status === 'done' ? 'done' : m === next ? 'next' : '';
@@ -247,10 +260,69 @@ $('current').addEventListener('submit', async e => {
 
 // ---------------------------------------------------------------------------- new orders
 
+let activeTab = 'inbound';
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('active', x === b));
-  $('form-inbound').hidden = b.dataset.tab !== 'inbound';
-  $('form-outbound').hidden = b.dataset.tab !== 'outbound';
+  activeTab = b.dataset.tab;
+  for (const t of ['inbound', 'outbound', 'correction']) $(`form-${t}`).hidden = activeTab !== t;
+  syncPick();
+  corrKey = null;
+  renderCorrection();
+});
+
+// ---------------------------------------------------------------------------- corrections
+
+// A move made outside the system: the container that was moved, and the stack it is on now.
+const corr = { container: null, stack: null };
+
+let corrKey = null;
+function renderCorrection() {
+  if (activeTab !== 'correction') return;
+  const busy = current && `The crane is working on order #${current.order_id}; corrections can be
+    recorded when it is free.`;
+  const key = JSON.stringify([corr, busy]);   // unchanged: keep a half-typed number
+  if (key === corrKey) return;
+  corrKey = key;
+  $('corr-state').innerHTML = `
+    <p>1. Moved container:
+      ${corr.container ? `<b class="mono">${esc(corr.container.container_no)}</b>
+        <span class="muted">was at ${posLabel(corr.container.pos)}</span>`
+        : `<span class="muted">click it in the yard, or type its number</span>`}</p>
+    ${corr.container ? '' : `<input id="corr-no" class="mono" maxlength="11" placeholder="Container number">`}
+    <p>2. Now on top of: ${corr.stack ? `<b>${stackLabel(corr.stack)}</b>`
+        : `<span class="muted">${corr.container ? 'click the stack in the yard' : '—'}</span>`}</p>
+    ${busy ? `<p class="warn">${busy}</p>` : ''}`;
+  $('corr-submit').disabled = !(corr.container && corr.stack) || !!busy;
+}
+
+function clearCorrection() {
+  corr.container = corr.stack = null;
+  syncPick();
+  renderCorrection();
+}
+
+$('corr-clear').onclick = clearCorrection;
+
+$('form-correction').addEventListener('change', e => {
+  if (e.target.id !== 'corr-no') return;
+  const no = e.target.value.trim().toUpperCase();
+  const c = lastYard?.containers.find(x => x.container_no === no);
+  if (c) setPick({ container: c });
+  else if (no) toast(`${no} is not in the yard`, 'bad');
+});
+
+$('form-correction').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, note = new FormData(form).get('note').trim();
+  if (!corr.container || !corr.stack) return;
+  try {
+    const order = await api('/orders/correction', { method: 'POST', body: JSON.stringify({
+      container_no: corr.container.container_no, stack: corr.stack, note }) });
+    toast(`Recorded: ${corr.container.container_no} moved (order #${order.order_id})`);
+    form.reset();
+    clearCorrection();
+  } catch (err) { toast(err.message, 'bad'); }
+  refresh();
 });
 
 function bodyOf(form) {
@@ -276,16 +348,19 @@ for (const type of ['inbound', 'outbound']) {
 // ---------------------------------------------------------------------------- recent orders
 
 /** An "i" beside the status whose hover note says why the order was rejected or overridden. */
+const TYPE_TEXT = { inbound: 'in', outbound: 'out', correction: 'moved' };
+
 function noteIcon(o) {
-  const note = o.reject_reason ? `Rejected: ${o.reject_reason}`
-    : o.override_reason ? `Override: ${o.override_reason}` : null;
-  return note ? ` <span class="info ${o.reject_reason ? 'rejected' : 'overridden'}" data-note="${esc(note)}">i</span>` : '';
+  const [kind, note] = o.reject_reason ? ['rejected', `Rejected: ${o.reject_reason}`]
+    : o.override_reason ? ['overridden', `Override: ${o.override_reason}`]
+    : o.note ? ['corrected', `Moved outside the system: ${o.note}`] : [];
+  return note ? ` <span class="info ${kind}" data-note="${esc(note)}">i</span>` : '';
 }
 
 function renderOrders(orders) {
   $('orders').innerHTML = orders.map(o => `<tr>
       <td>#${o.order_id}</td>
-      <td><span class="badge ${o.type}">${o.type === 'inbound' ? 'in' : 'out'}</span></td>
+      <td><span class="badge ${o.type}">${TYPE_TEXT[o.type] ?? o.type}</span></td>
       <td><span class="badge ${o.status}">${o.status.replace('_', ' ')}</span>${noteIcon(o)}</td>
       <td class="mono">${esc(o.container_no)}</td>
       <td class="muted">${fmtTime(o.created_at)}</td>
@@ -306,6 +381,7 @@ async function refresh() {
     renderStats(yard);
     renderBlockButtons(yard.blocks);
     renderCurrent(order, yard.queued);
+    renderCorrection();
     renderOrders(orders);
     view.render(yard, order);
     $('conn').textContent = 'live';

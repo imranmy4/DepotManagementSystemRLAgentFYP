@@ -38,6 +38,7 @@
         <div class="tabs">
           <button type="button" data-tab="inbound" class="active">Gate in</button>
           <button type="button" data-tab="outbound">Gate out</button>
+          <button type="button" data-tab="correction">Correction</button>
         </div>
         <form id="form-inbound" autocomplete="off">
           <label>Container number
@@ -52,6 +53,16 @@
           <p class="muted">The system picks which container is released.</p>
           <label>Truck <input name="truck_no" placeholder="optional"></label>
           <button type="submit" class="primary">Queue gate-out</button>
+        </form>
+        <form id="form-correction" autocomplete="off" hidden>
+          <p class="muted">Record a move made outside the system (e.g. weekend housekeeping).
+            Only the top container of a stack: record buried ones top-down.</p>
+          <div id="corr-state"></div>
+          <label>Note <input name="note" required maxlength="200" placeholder="e.g. weekend housekeeping"></label>
+          <div class="row-buttons">
+            <button type="submit" class="primary" id="corr-submit" disabled>Record move</button>
+            <button type="button" id="corr-clear">Clear</button>
+          </div>
         </form>
       </section>
 
