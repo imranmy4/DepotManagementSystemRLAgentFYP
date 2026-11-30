@@ -23,7 +23,10 @@ legacy = ["streamlit", "plotly", "pandas"]
 deploy = ["sqlalchemy>=2.0", "psycopg[binary]>=3.1", "alembic>=1.13", "pydantic-settings>=2", "redis>=5", "fastapi", "uvicorn[standard]"]
 
 [dependency-groups]
-dev = ["pytest", "httpx"]   # httpx: FastAPI TestClient in the API tests
+dev = [
+    "pytest",
+    "httpx2>=2.17.0",   # FastAPI/Starlette TestClient in the API tests
+]
 
 [tool.uv]
 # Linux only: WSL for development, Linux images for deployment.
