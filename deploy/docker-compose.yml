@@ -1,7 +1,7 @@
 # Development: `docker compose up -d` starts only postgres + redis (run the API / worker yourself).
 # Full system: `docker compose --profile app up -d --build` adds migrate (one-off: migrations +
-# seed), api (http://localhost:8000, also serves the web UI) and the single worker.
-# Never run the containerized worker next to a hand-started one or the Streamlit demo.
+# seed), api (http://localhost:8077, also serves the web UI) and the single worker.
+# Never run the containerized worker next to a hand-started one or the demo server (demo/server.py).
 
 x-app: &app
   profiles: [app]
@@ -59,12 +59,12 @@ services:
   api:
     <<: *app
     ports:
-      - "8000:8000"
+      - "8077:8077"
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8077/health')"]
       interval: 10s
       retries: 5
 

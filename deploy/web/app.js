@@ -1,5 +1,6 @@
-/** Operator UI: polls the API, draws the yard and the order in progress, and sends gate-in /
- *  gate-out orders, move confirmations and rejections. */
+/** Crane operator UI: polls the API, draws the yard and the order in progress, and sends move
+ *  confirmations, overrides, rejections and outside-move corrections. Orders are created by the
+ *  gate / control-tower system through the API, not here. */
 import { YardView, AGE_BANDS, NEXT_COLOR, PICK_COLOR, TARGET_COLOR, blockName } from './yard3d.js';
 
 const POLL_MS = 2000;
@@ -101,10 +102,10 @@ let mode = null, pick = null, reason = '';
 let currentKey = null, current = null, lastQueued = 0;
 
 /** Which clicks in the yard mean something: an override's choice while overriding, otherwise
- *  the correction's container then stack while the correction tab is open. */
+ *  the correction's container then stack while an outside move is being recorded. */
 function syncPick() {
   if (mode === 'override') view.setPick(current?.type === 'outbound' ? 'container' : 'stack', pick);
-  else if (activeTab === 'correction') view.setPick(corr.container ? 'stack' : 'container', corr);
+  else if (correcting) view.setPick(corr.container ? 'stack' : 'container', corr);
   else view.setPick(null, null);
 }
 
@@ -119,7 +120,7 @@ function setPick(choice) {
     pick = choice;
     syncPick();
     renderCurrent(current, lastQueued, true);
-  } else if (activeTab === 'correction') {
+  } else if (correcting) {
     if (choice.container) corr.container = choice.container;
     if (choice.stack) corr.stack = choice.stack;
     syncPick();
@@ -258,26 +259,27 @@ $('current').addEventListener('submit', async e => {
   refresh();
 });
 
-// ---------------------------------------------------------------------------- new orders
-
-let activeTab = 'inbound';
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('active', x === b));
-  activeTab = b.dataset.tab;
-  for (const t of ['inbound', 'outbound', 'correction']) $(`form-${t}`).hidden = activeTab !== t;
-  syncPick();
-  corrKey = null;
-  renderCorrection();
-});
-
 // ---------------------------------------------------------------------------- corrections
 
 // A move made outside the system: the container that was moved, and the stack it is on now.
 const corr = { container: null, stack: null };
+let correcting = false;
+
+function setCorrecting(on) {
+  correcting = on;
+  $('corr-open').hidden = on;
+  $('form-correction').hidden = !on;
+  corr.container = corr.stack = null;
+  corrKey = null;
+  syncPick();
+  renderCorrection();
+}
+
+$('corr-open').onclick = () => setCorrecting(true);
 
 let corrKey = null;
 function renderCorrection() {
-  if (activeTab !== 'correction') return;
+  if (!correcting) return;
   const busy = current && `The crane is working on order #${current.order_id}; corrections can be
     recorded when it is free.`;
   const key = JSON.stringify([corr, busy]);   // unchanged: keep a half-typed number
@@ -295,13 +297,7 @@ function renderCorrection() {
   $('corr-submit').disabled = !(corr.container && corr.stack) || !!busy;
 }
 
-function clearCorrection() {
-  corr.container = corr.stack = null;
-  syncPick();
-  renderCorrection();
-}
-
-$('corr-clear').onclick = clearCorrection;
+$('corr-clear').onclick = () => setCorrecting(false);
 
 $('form-correction').addEventListener('change', e => {
   if (e.target.id !== 'corr-no') return;
@@ -320,30 +316,10 @@ $('form-correction').addEventListener('submit', async e => {
       container_no: corr.container.container_no, stack: corr.stack, note }) });
     toast(`Recorded: ${corr.container.container_no} moved (order #${order.order_id})`);
     form.reset();
-    clearCorrection();
+    setCorrecting(false);
   } catch (err) { toast(err.message, 'bad'); }
   refresh();
 });
-
-function bodyOf(form) {
-  const data = {};
-  for (const [k, v] of new FormData(form)) if (v.trim()) data[k] = v.trim();
-  return data;
-}
-
-for (const type of ['inbound', 'outbound']) {
-  $(`form-${type}`).addEventListener('submit', async e => {
-    e.preventDefault();
-    const form = e.target, body = bodyOf(form);
-    if (body.container_no) body.container_no = body.container_no.toUpperCase();
-    try {
-      const order = await api(`/orders/${type}`, { method: 'POST', body: JSON.stringify(body) });
-      toast(`Order #${order.order_id} queued`);
-      form.reset();
-    } catch (err) { toast(err.message, 'bad'); }
-    refresh();
-  });
-}
 
 // ---------------------------------------------------------------------------- recent orders
 
