@@ -86,8 +86,7 @@ depot/        core package shared by training and deployment: environment, rewar
               policy network, config handling, run folders, model loading (inference)
 training/     train, evaluate (incl. baselines and the stress grid), promote a run → see training/README.md
 deploy/       the deployable system: FastAPI API, worker, database (Alembic), web UI, Docker → see deploy/README.md
-demo/         Streamlit demo that drives the deployed system (yard builder, time skip, autoplay)
-legacy/       old Streamlit dashboards, to be removed
+demo/         demo server: the deployed system plus a control-tower panel (gate traffic, yard builder, time skip, autoplay)
 configs/      config.ini: every environment, reward, training and evaluation setting
 tests/        tests of the core package (deploy/api/tests: tests of the system)
 models/, logs/  trained runs and TensorBoard logs (not in git)
@@ -101,9 +100,10 @@ web UI ──HTTP──▶ FastAPI ──▶ PostgreSQL (the yard and all orders
                     │
                     └──▶ Redis queue (order ids) ──▶ single worker ──▶ model ──▶ crane steps
 ```
-One worker = one crane: orders are planned one at a time on the real, current yard. The operator
-confirms each crane step in the UI; they can also override the model's choice, reject an order,
-or record moves made outside the system.
+Orders come from the depot's gate / control-tower system, which calls the API (gate-in: a
+container arrived; gate-out: release one). One worker = one crane: orders are planned one at a
+time on the real, current yard. The crane operator confirms each crane step in the UI; they can
+also override the model's choice, reject an order, or record moves made outside the system.
 
 ---
 
@@ -145,14 +145,17 @@ python training/promote.py [run_id]         # put a trained model into deploy/mo
 cd deploy
 docker compose --profile app up -d --build  # database, queue, API, worker
 ```
-Then open **http://localhost:8000** for the operator UI. API documentation:
-http://localhost:8000/docs.
+Then open **http://localhost:8077** for the operator UI. API documentation:
+http://localhost:8077/docs.
 
 ### Demo
 ```bash
 cd deploy && docker compose up -d           # database + queue only
-streamlit run demo/depot_demo.py            # runs its own worker: don't start another one
+python demo/server.py                       # http://localhost:8077, runs its own worker: don't start another one
 ```
+The demo serves the same operator UI with a "control tower" panel that plays the gate: gate-in /
+gate-out orders through the real API, a day of random traffic, time skip, autoplay and a yard
+builder (which wipes the yard).
 
 ## Configuration
 

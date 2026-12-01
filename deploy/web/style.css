@@ -51,8 +51,6 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
         padding: 14px; margin-bottom: 12px; }
 
-.tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-.tabs button.active { border-color: var(--accent); color: var(--accent); }
 
 .order-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--panel-2);

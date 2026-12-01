@@ -1,0 +1,17 @@
+/* Demo "control tower" panel (demo/web/demo.js); reuses the operator UI's variables. */
+.card.demo { border-color: var(--warn); }
+.demo summary { cursor: pointer; list-style: none; }
+.demo summary::-webkit-details-marker { display: none; }
+.demo summary h2 { display: inline; color: var(--warn); }
+.demo h3 { font-size: 12px; color: var(--muted); margin: 12px 0 6px; font-weight: 600; }
+.demo-stats { font-size: 12px; margin: 4px 0 6px; }
+.demo-stats b { color: var(--text); font-weight: 600; }
+.demo-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.demo-row input { flex: 1; }
+.demo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.demo select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+               border-radius: 6px; padding: 6px 8px; width: 100%; margin-top: 3px; }
+.demo-check { display: flex; align-items: center; gap: 6px; margin: 0; }
+.demo-check input { width: auto; margin: 0; }
+.demo-msg { font-size: 12px; margin-top: 8px; color: var(--ok); min-height: 1em; }
+.demo-msg.bad { color: var(--bad); }

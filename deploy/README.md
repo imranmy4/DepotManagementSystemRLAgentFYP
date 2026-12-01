@@ -21,7 +21,7 @@ deploy/
       db/              # models, session, seed (yard layout), operations (order flow)
   web/                 # operator UI (no build step; Three.js vendored), served by the API at /
   Dockerfile           # one image (API default command, worker = python -m app.worker); CPU torch
-  docker-compose.yml   # postgres, redis; profile `app`: migrate, api (:8000), worker
+  docker-compose.yml   # postgres, redis; profile `app`: migrate, api (:8077), worker
 ```
 ## Running the system (Docker)
 
@@ -32,8 +32,8 @@ Needs only Docker (with Compose). Everything else is inside the image.
 cp .env.example .env                       # set POSTGRES_PASSWORD (any value, local database only)
 docker compose --profile app up -d --build
 ```
-Open **http://localhost:8000**: the operator UI. The API is on the same address; its interactive
-docs are at http://localhost:8000/docs.
+Open **http://localhost:8077**: the operator UI. The API is on the same address; its interactive
+docs are at http://localhost:8077/docs.
 
 The model bundle must be in `deploy/model/` first. It is not in git: create it from a trained run
 with `python training/promote.py [run_id]` (repo root), or copy a bundle there (`best_model.zip`,
@@ -66,7 +66,7 @@ docker compose --profile app down -v       # also DELETE the database: empty yar
 
 **Rules**
 - Exactly one worker may run (it stands for the single crane). Never run the `app` profile next to
-  a hand-started worker or the Streamlit demo (`demo/`), which runs its own.
+  a hand-started worker or the demo server (`demo/server.py`), which runs its own.
 - The containers and a local development setup use the same Postgres database.
 
 ## Development (without the app containers)
@@ -77,7 +77,7 @@ cd api
 python -m alembic upgrade head             # migrations
 python -m app.db.seed                      # yard layout from deploy/model
 python -m app.worker                       # the single worker (separate terminal)
-uvicorn app.main:app --reload              # API + UI at http://localhost:8000
+uvicorn app.main:app --reload --port 8077            # API + UI at http://localhost:8077
 ```
 Tests: `.venv/bin/python -m pytest` from the repo root (DB tests use a separate `depot_test`
 database and Redis db 15, and skip if those are down).

@@ -1,9 +1,9 @@
-"""Demo controls on top of the deployed depot system.
+"""Demo controls on top of the deployed depot system, used by `server.py`.
 
-Everything an operator does goes through the product code: orders are created with
-`operations` and queued in Redis with `order_queue`, the worker step (`worker.step`) plans them
-with the deployed model, and moves are confirmed with `operations.confirm_move`. Only three
-things are demo-specific and act on the database directly:
+Everything goes through the product code: orders are created with `operations` and queued in
+Redis with `order_queue` (as the API does), the in-process worker plans them with the deployed
+model, and moves are confirmed with `operations.confirm_move`. Only three things are
+demo-specific and act on the database directly:
 
 - build_yard:  wipe the yard and fill it to a chosen level, with container ages either
                "structured" (long-tailed, oldest at the bottom of each stack, as in training)
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "api"))
 
 from sqlalchemy import func, select, text  # noqa: E402
 
-from app import order_queue, worker  # noqa: E402
+from app import order_queue  # noqa: E402
 from app.adapter import build_env, load_policy  # noqa: E402
 from app.db import operations  # noqa: E402
 from app.db.models import (  # noqa: E402
@@ -63,7 +63,7 @@ def container_no(rng: random.Random) -> str:
     return first10 + str(check_digit(first10))
 
 
-def _fresh_no(session, rng: random.Random) -> str:
+def fresh_no(session, rng: random.Random) -> str:
     """A container number that is neither in the yard nor on an open inbound order."""
     in_use = set(operations.occupancy(session).values()) | set(session.scalars(
         select(Order.container_no).where(Order.type == OrderType.INBOUND,
@@ -166,7 +166,7 @@ def submit_orders(sys_: System, n_in: int, n_out: int, rng: random.Random) -> in
             created.append(operations.create_outbound_order(s, truck_no=f"T{rng.randrange(1000):03d}"))
         for _ in range(n_in):
             created.append(operations.create_inbound_order(
-                s, _fresh_no(s, rng), truck_no=f"T{rng.randrange(1000):03d}"))
+                s, fresh_no(s, rng), truck_no=f"T{rng.randrange(1000):03d}"))
     for o in created:
         order_queue.submit(sys_.redis, o.order_id, o.type)
     return len(created)
@@ -184,7 +184,7 @@ def reject_queued() -> int:
     with SessionLocal.begin() as s:
         queued = operations.queued_orders(s)
         for o in queued:
-            operations.reject_order(s, o.order_id, "cleared by demo operator")
+            operations.reject_order(s, o.order_id, "cleared by the control tower (demo)")
     return len(queued)
 
 
@@ -202,61 +202,48 @@ def confirm_next() -> bool:
     return True
 
 
-def plan_next(sys_: System) -> bool:
-    """Worker steps until an order is planned. Each step takes one id from Redis; ids of
-    orders rejected meanwhile are skipped, as are orders the worker rejects (yard full or
-    empty). False when the queue is empty or the crane is busy."""
-    while worker.step(sys_.redis, sys_.policy, sys_.decided_by):
-        with SessionLocal() as s:
-            if operations.order_in_progress(s) is not None:
-                return True
-    return False
+def idle() -> bool:
+    """Crane free and no order waiting: the day's traffic is done."""
+    with SessionLocal() as s:
+        return operations.order_in_progress(s) is None and not operations.queued_orders(s)
 
 
 def auto_step(sys_: System, auto_days: bool, max_in: int, max_out: int,
               rng: random.Random) -> str:
-    """Advance the demo by one action: confirm a move, else plan an order, else (when
-    auto_days) end the day and generate the next day's orders."""
+    """Advance the demo by one action: confirm the crane's next move, else (when auto_days and
+    nothing is left to do) end the day and generate the next day's orders. Planning is the
+    worker's job, so otherwise the demo waits for it."""
     if confirm_next():
         return "move"
-    if plan_next(sys_):
-        return "plan"
-    if auto_days:
+    if auto_days and idle():
         skip_time(1)
         new_day(sys_, max_in, max_out, rng)
         return "day"
-    return "idle"
+    return "waiting"
 
 
 # ─── Reads for the page ───────────────────────────────────────────────────────
 
-def snapshot(sys_: System):
-    """Current yard as a DepotEnv (ages in ticks, crane), the order in progress with its
-    moves as positions, recent orders and running totals."""
+def stats(sys_: System) -> dict:
+    """Yard fill and ages, and running totals of the moves made since the yard was built."""
     with SessionLocal() as s:
         env = build_env(s, sys_.policy, OrderType.INBOUND)
-        current = operations.order_in_progress(s)
-        moves = []
-        if current is not None:
-            slots = operations.slot_positions(s)
-            moves = [dict(move_id=m.move_id, type=m.move_type.value, status=m.status.value,
-                          container_no=m.container_no, src=slots.get(m.from_slot_id),
-                          dst=slots.get(m.to_slot_id), travel=m.crane_travel)
-                     for m in operations.order_moves(s, current.order_id)]
-            current = dict(order_id=current.order_id, type=current.type.value,
-                           truck_no=current.truck_no, decided_by=current.decided_by)
-        orders = [dict(order=o.order_id, type=o.type.value, status=o.status.value,
-                       container=o.container_no or "", note=o.reject_reason or "")
-                  for o in operations.recent_orders(s, 40) if o.decided_by != SEED_LABEL]
         demo_moves = select(MoveLog).join(Order, Order.order_id == MoveLog.order_id).where(
             MoveLog.status == MoveStatus.DONE, Order.decided_by != SEED_LABEL).subquery()
-        stats = s.execute(select(
+        retrieved, reshuffles, stored, travel = s.execute(select(
             func.count().filter(demo_moves.c.move_type == MoveType.RETRIEVE),
             func.count().filter(demo_moves.c.move_type == MoveType.RELOCATE),
             func.count().filter(demo_moves.c.move_type == MoveType.STORE),
             func.coalesce(func.sum(demo_moves.c.crane_travel), 0))).one()
-        totals = dict(retrieved=stats[0], reshuffles=stats[1], stored=stats[2], travel=stats[3],
-                      queued=len(operations.queued_orders(s)),
-                      rejected=s.scalar(select(func.count()).select_from(Order).where(
-                          Order.status == OrderStatus.REJECTED)))
-    return env, current, moves, orders, totals
+        queued = len(operations.queued_orders(s))
+        rejected = s.scalar(select(func.count()).select_from(Order).where(
+            Order.status == OrderStatus.REJECTED))
+    ages = env.grid[env.grid >= 0]
+    per = max(retrieved, 1)
+    return dict(containers=int(ages.size), capacity=int(env.grid.size),
+                mean_age=float(ages.mean()) if ages.size else None,
+                overdue=int((ages > sys_.policy.reward_config.max_age).sum()),
+                deadline=float(sys_.policy.reward_config.max_age),
+                retrieved=retrieved, stored=stored, reshuffles=reshuffles,
+                reshuffles_per_100=100 * reshuffles / per, travel_per_release=travel / per,
+                queued=queued, rejected=rejected)

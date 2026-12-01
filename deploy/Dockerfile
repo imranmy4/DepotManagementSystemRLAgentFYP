@@ -34,5 +34,5 @@ ENV PYTHONPATH=/app DEPOT_DEPLOY_MODEL_DIR=/app/deploy/model
 RUN useradd --system --create-home --uid 10001 depot
 USER depot
 WORKDIR /app/deploy/api
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+EXPOSE 8077
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8077"]
