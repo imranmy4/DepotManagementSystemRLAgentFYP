@@ -3,17 +3,16 @@ import numpy as np
 
 class MinMaxReshuffler:
     """
-    MinMax reshuffle heuristic (Caserta et al., 2009 adapted).
+    MinMax reshuffle heuristic (Caserta et al., 2009 adapted). "Urgent" = older (leaves sooner).
 
-    Given a container being moved, choose a destination stack such that:
-      1. Prefer stacks where no container is more urgent than the one being moved.
-         Among those, pick the one whose most urgent container is highest dwell
-         (leaves emptier/cleaner stacks free).
-      2. If no such stacks exist, pick the stack whose most urgent container
-         has the lowest dwell (least harm).
-
-    Search scope: same block first, then adjacent blocks (up/down/left/right on the
-    block grid) if no candidate found.
+    For each container above the target (top-down), choose a destination stack (source excluded):
+      1. Same block: among stacks whose containers are all younger than the moved one (clean: it
+         buries nothing more urgent), pick the one with the oldest such container (tightest fit).
+         Empty stacks count as clean but come last (max dwell -inf), so they are kept free.
+      2. Adjacent blocks (up/down/left/right on the block grid, in that order): the same rule.
+      3. Fallback, whole yard: the stack whose oldest container is youngest (least harm). Empty
+         stacks win here, the first in index order, regardless of distance.
+    Ties go to the first stack in index order.
     """
 
     def __init__(self, env):
@@ -93,9 +92,9 @@ class MinMaxReshuffler:
 
     def _least_harmful_stack(self, open_, smax):
         """
-        Fallback when no valid candidate exists anywhere.
-        Pick open stack with lowest max_dwell across whole yard (first in
-        (bl, ba, r) order on ties).
+        Fallback when neither the source block nor its adjacent blocks has a clean stack.
+        Pick the open stack with the lowest max_dwell across the whole yard (empty stacks
+        first; first in (bl, ba, r) order on ties).
         """
         idx = np.flatnonzero(open_.ravel())
         if idx.size == 0:
@@ -120,7 +119,7 @@ class MinMaxReshuffler:
         return adj
 
     def _move_container(self, src_bl, src_ba, src_r, src_h, dest, dwell):
-        """Physically move container in the grid."""
+        """Move a container from its slot to the top of `dest` in the grid."""
         dest_bl, dest_ba, dest_r = dest
         dest_h = self.env._stack_height(dest_bl, dest_ba, dest_r)
         assert dest_h < self.env.H, f"Destination {dest} is full"
