@@ -4,11 +4,9 @@
     python training/evaluate.py --run run_<id>     # a specific run (id or path)
 
 All policies run on a bare (seeded) DepotEnv so they see identical demand sequences per
-episode (paired comparison). The agent reuses its saved VecNormalize statistics to
-normalise observations the same way it saw them in training; rewards reported are the raw
-env rewards for every policy. The agent is reported BOTH deterministic ('Agent', argmax)
-and stochastic ('Agent-sto', sampled) — a poorly-peaked policy scores very differently
-between the two.
+episode (paired comparison). The agent acts deterministically (argmax) through
+depot.inference.Policy, which applies its observation handling from training; rewards
+reported are the raw env rewards for every policy.
 
 Output:
   1. SUMMARY — one row per policy (Random, FIFO, Nearest, Planner, Agent) with the headline
@@ -196,7 +194,7 @@ def performance(res):
         "same%":      100.0 * res["same_block"].sum() / tot_out_safe,
         "adj%":       100.0 * res["adj_block"].sum() / tot_out_safe,
         "far%":       100.0 * res["far_block"].sum() / tot_out_safe,
-        # Trade-off between batching in a block and chasing old containers (RO3).
+        # Trade-off between batching retrievals in one block and chasing old containers.
         "batch_len":  tot_out / max(1.0, res["block_runs"].sum()),
         "age_rank%":  100.0 * res["age_rank"].sum() / tot_out_safe,
         "dwell_out":  res["dwell_out"].sum() / tot_out_safe,
@@ -209,26 +207,20 @@ def performance(res):
 
 
 def make_agent_policies(depot_config, run_dir):
-    """Load the trained agent once; return ({label: choose_action}, model_name).
+    """Load the trained agent once; return ({"Agent": choose_action}, model_name).
 
-    Provides BOTH a deterministic ('Agent') and a stochastic ('Agent-sto') policy: a
-    poorly-peaked policy can score very differently under argmax vs sampling, so we
-    report both instead of hiding the gap behind a single deterministic number. The
-    model + matching normalizer are loaded by depot.inference.Policy.
-    Returns ({}, None) if no loadable model is present.
+    The agent acts deterministically (argmax); the model + matching normalizer are loaded by
+    depot.inference.Policy. Returns ({}, None) if no loadable model is present.
     """
     try:
         policy = Policy.load(run_dir, depot_config=depot_config)
     except FileNotFoundError:
         return {}, None
 
-    def make(determ):
-        def choose(env, obs):
-            return policy.act(env, obs, deterministic=determ)
-        return choose
+    def choose(env, obs):
+        return policy.act(env, obs)
 
-#    return {"Agent": make(True), "Agent-sto": make(False)}, policy.model_name
-    return {"Agent": make(True)}, policy.model_name
+    return {"Agent": choose}, policy.model_name
 
 # Headline metrics: (perf key, column label, unit/explanation, higher_is_better, fmt)
 SUMMARY_COLS = [
@@ -236,7 +228,7 @@ SUMMARY_COLS = [
     ("reshuffle%", "Reshuffles",   "extra crane moves per 100 retrievals",      False, "{:.1f}"),
     ("dig_rate%",  "Dig rate %",   "% of retrievals that needed digging",       False, "{:.1f}"),
     ("travel/out", "Travel",       "crane distance per retrieval (bl+bay+row)", False, "{:.2f}"),
-    ("yard_dwell", "Idle ticks",   "avg time a container sits in the yard",     False, "{:.2f}"),
+    ("yard_dwell", "Idle ticks",   "mean age of containers in the yard",        False, "{:.2f}"),
     ("cliff%",     "Cliffs %",     "neighbour stacks > cliff_tol tiers apart",  False, "{:.1f}"),
     ("full%",      "Full stacks %", "stacks at max height",                     False, "{:.1f}"),
     ("overdue%",   "Overdue %",    "containers past the release deadline",      False, "{:.1f}"),
@@ -427,7 +419,7 @@ def main():
     ap.add_argument("--run", default=None,
                     help="run id / path to evaluate (default: CURRENT pointer, else latest)")
     ap.add_argument("--stress", action="store_true",
-                    help="evaluate over a grid of yard fill levels / age mixes / demand balance")
+                    help="evaluate over a grid of yard fill levels x mean container ages")
     # Scenario overrides on top of the run's saved depot config (stress tests), e.g.
     #   --warmstart 0.8 --warmstart_aged 1 --max_in 12 --max_out 8
     # Only change demand / initial-state fields; changing yard dimensions breaks the model.

@@ -23,7 +23,7 @@ python training/train.py --device cpu            # without a GPU (much slower)
 - Every 200k steps the current model plays the same 50 fixed episodes; the best one is kept as
   `best_model`. The learning curve flattens after about 5–6M steps; a full 10M-step run takes
   about 2 hours on a GPU.
-- Results are reported over 3 seeds (`--seed 0`, `1`, `2`).
+- Final results use 3 seeds (`--seed 0`, `1`, `2`).
 
 ### Run folders
 Each run gets `models/<run_id>/` (`run_YYYYmmdd-HHMMSS`) and `logs/<run_id>/`:
