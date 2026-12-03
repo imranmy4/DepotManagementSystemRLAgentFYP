@@ -44,6 +44,12 @@ def write_current(run_id):
         fh.write(run_id)
 
 
+def discard_run(run_id):
+    """Delete a run's model folder and its TensorBoard logs (missing folders are ignored)."""
+    shutil.rmtree(run_dir(run_id), ignore_errors=True)
+    shutil.rmtree(os.path.join(paths.LOGS_DIR, run_id), ignore_errors=True)
+
+
 def latest_run_dir():
     found = sorted(glob.glob(os.path.join(paths.MODELS_DIR, "run_*")))
     return found[-1] if found else None

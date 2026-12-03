@@ -117,7 +117,10 @@ def _resume_run_dir(resume):
     return run_dir
 
 
-def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_current=True):
+def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_current=True,
+          run_id=None):
+    """Train (or resume) a run; returns its run_id. `run_id` names a new run (default: a fresh
+    timestamped id)."""
     target_total = total_timesteps if total_timesteps is not None else train_cfg.total_timesteps
 
     # Each run gets its own folder; CURRENT points at the default run for evaluate/promote.
@@ -125,7 +128,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
         run_dir = _resume_run_dir(resume)
         run_id = os.path.basename(run_dir.rstrip("/"))
     else:
-        run_id = runs.new_run_id()
+        run_id = run_id or runs.new_run_id()
         run_dir = runs.run_dir(run_id)
     os.makedirs(run_dir, exist_ok=True)
     tb_log = os.path.join(paths.LOGS_DIR, run_id)   # logs share the run_id, so logs <-> models match
@@ -156,7 +159,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
               f"({done} done) -> {steps} more to reach {target_total}")
         if steps == 0:
             print("[resume] already at target; nothing to do.")
-            return
+            return run_id
     else:
         steps = target_total
         model = MaskablePPO(
@@ -205,16 +208,17 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     if set_current:
         runs.write_current(run_id)        # this run becomes the default for evaluate/promote
     print(f"Training complete for run '{run_id}' ({steps} steps) ✓")
+    return run_id
 
 
 def main():
     ap = argparse.ArgumentParser(description="Train the depot agent.")
     ap.add_argument("--smoke", action="store_true",
-                    help="tiny step budget just to verify the harness runs end-to-end "
-                         "(does not move CURRENT)")
+                    help="tiny step budget just to verify the harness runs end-to-end; "
+                         "the run is deleted afterwards (also on failure)")
     ap.add_argument("--resume", nargs="?", const="__latest__", default=None,
                     help="resume training from a run's latest checkpoint: latest run by "
-                         "default, or pass a run id / path (e.g. --resume run_20260603-194312)")
+                         "default, or pass a run id / path (e.g. --resume run_20261118-190755)")
     # Auto-generated --field overrides for every config field.
     configloader.add_cli_args(ap, DepotConfig)
     configloader.add_cli_args(ap, RewardConfig)
@@ -222,11 +226,20 @@ def main():
     args = ap.parse_args()
 
     depot, reward, train_cfg = resolve_config(args)
-    steps = train_cfg.n_steps * train_cfg.n_envs * 2 if args.smoke else None
-    if args.smoke:
-        print(f"[smoke] running for {steps} steps to verify wiring")
-    train(depot, reward, train_cfg, total_timesteps=steps, resume=args.resume,
-          set_current=not args.smoke)
+    if not args.smoke:
+        train(depot, reward, train_cfg, resume=args.resume)
+        return
+
+    if args.resume:
+        ap.error("--smoke cannot be combined with --resume (the smoke run is deleted afterwards)")
+    steps = train_cfg.n_steps * train_cfg.n_envs * 2
+    run_id = runs.new_run_id()
+    print(f"[smoke] running for {steps} steps to verify wiring")
+    try:
+        train(depot, reward, train_cfg, total_timesteps=steps, set_current=False, run_id=run_id)
+    finally:
+        runs.discard_run(run_id)
+        print(f"[smoke] run '{run_id}' discarded")
 
 
 if __name__ == "__main__":

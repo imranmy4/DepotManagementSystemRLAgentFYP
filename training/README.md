@@ -7,7 +7,7 @@ any setting can be overridden on the command line as `--<setting> value`
 ## Train (`train.py`)
 
 ```bash
-python training/train.py --smoke                 # ~30k steps: checks the wiring, does not set CURRENT
+python training/train.py --smoke                 # ~30k steps: checks the wiring, then deleted
 python training/train.py                         # full run: config.ini as is
 python training/train.py --seed 1 --total_timesteps 5000000   # overrides
 python training/train.py --w_reshuffle 4         # any [depot] / [reward] / [train] setting
