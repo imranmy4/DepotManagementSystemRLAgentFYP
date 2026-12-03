@@ -12,6 +12,8 @@ Layout:
             vec_normalize.pkl        #   final normalizer
             evaluations.npz          # eval-reward history
         CURRENT                      # text file naming the default run_id
+        _archive/                    # old runs; never picked by default (latest_run_dir looks
+                                     # only at top-level run_* folders)
 
 A model is only usable together with its normalizer and config, so runs are always handled
 as whole folders (CURRENT names a folder, promote copies the bundle).
@@ -37,7 +39,7 @@ def run_dir(run_id):
 
 
 def write_current(run_id):
-    """Point CURRENT at run_id (the default run for evaluation and the dashboards)."""
+    """Point CURRENT at run_id (the default run for evaluate.py and promote.py)."""
     with open(os.path.join(paths.MODELS_DIR, "CURRENT"), "w") as fh:
         fh.write(run_id)
 
@@ -101,7 +103,7 @@ def latest_checkpoint(run_dir, name_prefix="depot_ppo"):
 def promote(src_run_dir, dest=None):
     """Copy a run's default model, its normalizer and config snapshot into the deployment
     model folder (replacing what was there). Returns the SOURCE label, e.g.
-    "run_20261101-041443/best_model"."""
+    "run_20261118-190755/best_model"."""
     dest = str(dest or paths.DEPLOY_MODEL_DIR)
     model_path, vn_path = resolve_model(src_run_dir)
     snap = os.path.join(src_run_dir, "config_used.ini")

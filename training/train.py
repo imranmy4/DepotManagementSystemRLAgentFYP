@@ -119,7 +119,7 @@ def _resume_run_dir(resume):
 def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_current=True):
     target_total = total_timesteps if total_timesteps is not None else train_cfg.total_timesteps
 
-    # Each run gets its own folder; CURRENT points at the default run for eval/dashboard.
+    # Each run gets its own folder; CURRENT points at the default run for evaluate/promote.
     if resume:
         run_dir = _resume_run_dir(resume)
         run_id = os.path.basename(run_dir.rstrip("/"))
@@ -201,7 +201,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     model.save(os.path.join(run_dir, "depot_ppo_final"))
     vec_env.save(os.path.join(run_dir, "vec_normalize.pkl"))
     if set_current:
-        runs.write_current(run_id)        # this run becomes the default for eval/dashboard
+        runs.write_current(run_id)        # this run becomes the default for evaluate/promote
     print(f"Training complete for run '{run_id}' ({steps} steps) ✓")
 
 
