@@ -42,6 +42,7 @@ class Policy:
         if model_path is None:
             raise FileNotFoundError(f"no loadable model (+ normalizer) in {model_dir}")
 
+        # The env only supplies observation/action spaces to VecNormalize.load; it is never stepped.
         vecnorm = VecNormalize.load(vecnorm_path, DummyVecEnv([lambda: DepotEnv(depot_config)]))
         vecnorm.training = False
         model = MaskablePPO.load(model_path)
@@ -52,6 +53,7 @@ class Policy:
         """Action for the env's current state. `obs` defaults to the env's raw observation."""
         if obs is None:
             obs = env._get_obs()
+        # A no-op for the slot policy (trained with norm_obs=False); normalises for policy = mlp.
         nobs = self.vecnorm.normalize_obs(np.asarray(obs, dtype=np.float32))
         action, _ = self.model.predict(nobs, action_masks=env.action_masks(),
                                        deterministic=deterministic)
