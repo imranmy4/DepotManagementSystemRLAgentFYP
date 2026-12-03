@@ -1,11 +1,12 @@
-"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell, travel and reshuffle
-on outbound; mean idle per tick. Retrieval is priced only by the ranked operational terms; stack
-shape is a placement concern.
+"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell (a bonus), travel and
+reshuffle on outbound; mean idle and overdue per tick. Retrieval is priced only by the ranked
+operational terms; stack shape is a placement concern.
 
-Weights follow the operators' ranking reshuffle > crane travel > dwell time: the full range of
-each less important term fits under one unit of the next (travel 0.3 x max distance 9 = 2.7 < one
-reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age enters as log(1 + days), so its effect does
-not depend on how old a yard is.
+Weights follow the collaborator's ranking reshuffle > crane travel > dwell time: the full range of
+each less important term fits under one unit of the next (current 6-block yard: travel 0.3 x max
+distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age enters as
+log(1 + days), so relative age counts: doubling a box's age adds about the same bonus whether it
+is 10 or 100 days old.
 """
 from dataclasses import dataclass
 
@@ -18,12 +19,12 @@ class RewardConfig:
     # (capped: burying costs about one future reshuffle regardless of age; uncapped it swamps
     # the other terms in a mature yard). An empty stack costs nothing.
     w_burial:            float = 2.0
-    burial_cap:          float = 5.0
+    burial_cap:          float = 5.0    # cap (days) on the age used by w_burial
 
     # Outbound
-    w_dwell:             float = 0.3    # per unit of log(1 + age) of the retrieved container
+    w_dwell:             float = 0.3    # bonus per unit of log(1 + age) of the retrieved container
     w_travel:            float = 0.3    # per unit of crane distance
-    w_reshuffle:         float = 3.0
+    w_reshuffle:         float = 3.0    # penalty per relocated container, x its multiplier below
     # Reshuffle scope multipliers (cost grows the farther a container is moved).
     reshuffle_mult_same:     float = 1.0  # destination in the source block
     reshuffle_mult_adjacent: float = 2.0  # destination one block away
