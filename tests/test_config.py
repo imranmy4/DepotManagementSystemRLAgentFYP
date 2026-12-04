@@ -18,4 +18,4 @@ def test_age_scale_manual_value_is_kept():
 
 def test_config_ini_train_section_loads():
     cfg = load_dataclass(TrainConfig, read_ini(), "train")
-    assert cfg.slot_age_scale >= 0
+    assert cfg.checkpoint_freq > 0 and cfg.slot_age_scale >= 0

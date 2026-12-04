@@ -134,6 +134,8 @@ class TrainConfig:
     eval_freq: int = 200_000
     eval_episodes: int = 50
     eval_envs: int = 10
+    # Save a checkpoint (+ its normalizer) every this many total steps (used by --resume).
+    checkpoint_freq: int = 100_000
 
 
 def resolve_age_scale(depot, train_cfg):

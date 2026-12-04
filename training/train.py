@@ -173,7 +173,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     # Checkpoints + their VecNormalize stats, so any checkpoint (and an aborted run) is
     # evaluable/resumable on its own.
     checkpoint_cb = CheckpointCallback(
-        save_freq=max(100_000 // train_cfg.n_envs, 1),
+        save_freq=max(train_cfg.checkpoint_freq // train_cfg.n_envs, 1),
         save_path=run_dir,
         name_prefix="depot_ppo",
         save_vecnormalize=True,
