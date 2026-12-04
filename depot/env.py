@@ -39,6 +39,10 @@ class DepotConfig:
     # warmstart_age_mean_max > warmstart_age_mean -> each episode's age mean is drawn uniformly
     # in that range (young to old yards).
     warmstart_age_mean_max: float = 0.0
+    # Past relocations: each episode draws a share in [0, warmstart_inverted_max] of the sorted
+    # warmstart stacks (2+ containers) that get one adjacent pair swapped, so an older container
+    # sits directly above a younger one. 0 = fully sorted stacks.
+    warmstart_inverted_max: float = 0.0
 
 
 class DepotEnv(gym.Env):
@@ -239,6 +243,9 @@ class DepotEnv(gym.Env):
         self.ep_age_mean = float(c.warmstart_age_mean)
         if c.warmstart_age_mean_max > c.warmstart_age_mean:
             self.ep_age_mean = float(rng.uniform(c.warmstart_age_mean, c.warmstart_age_mean_max))
+        self.ep_inverted = 0.0
+        if c.warmstart_inverted_max > 0:
+            self.ep_inverted = float(rng.uniform(0.0, c.warmstart_inverted_max))
 
     def _warmstart_yard(self):
         """Pre-fill the yard flat to this episode's warmstart fraction (0.0–1.0).
@@ -247,7 +254,8 @@ class DepotEnv(gym.Env):
         at most 1, the remainder placed on a random subset of stacks), filling bottom-up.
         Ages: random in [0, n_ticks) per slot when this episode is "aged" (see
         _draw_episode_conditions); otherwise long-tailed and sorted oldest-at-the-bottom when
-        warmstart_age_mean > 0, else all 0. Uses self.np_random, so a given reset seed
+        warmstart_age_mean > 0, else all 0. Sorted stacks then get this episode's share of
+        inverted pairs (see _invert_pairs). Uses self.np_random, so a given reset seed
         reproduces the same warmstart for every policy (paired-fair in evaluation).
         """
         frac = min(1.0, max(0.0, self.ep_warmstart))
@@ -276,7 +284,22 @@ class DepotEnv(gym.Env):
         grid = np.where(occupied, ages, -1).astype(np.int32)
         if not self.ep_warmstart_aged and c.warmstart_age_mean > 0:
             grid = -np.sort(-grid, axis=3)      # descending per stack: oldest at the bottom
+            self._invert_pairs(grid)
         self.grid = grid
+
+    def _invert_pairs(self, grid):
+        """Swap one random adjacent pair in this episode's share of the stacks with 2+ containers
+        (in place), as past relocations would: an older container ends up above a younger one."""
+        if self.ep_inverted <= 0.0:
+            return
+        heights = (grid >= 0).sum(axis=3)
+        stacks = np.argwhere(heights >= 2)
+        n = int(round(self.ep_inverted * len(stacks)))
+        if n == 0:
+            return
+        for bl, ba, r in stacks[self.np_random.permutation(len(stacks))[:n]]:
+            h = int(self.np_random.integers(0, heights[bl, ba, r] - 1))
+            grid[bl, ba, r, [h, h + 1]] = grid[bl, ba, r, [h + 1, h]]
 
     def step(self, action: int):
         decoded = self.decode_action(action)

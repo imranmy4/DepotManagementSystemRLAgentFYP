@@ -348,7 +348,7 @@ def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_polic
     n = args.episodes or eval_cfg.stress_n_episodes
     scenarios = stress_scenarios(eval_cfg)
     fixed = dataclasses.replace(depot_config, warmstart_max=0.0, warmstart_aged=0.0,
-                                demand_jitter=0)
+                                demand_jitter=0, warmstart_inverted_max=0.0)
     print("=" * 78)
     print(f"STRESS TEST — {len(scenarios)} scenarios x "
           f"{n} episodes (same demand for every policy within a scenario)")

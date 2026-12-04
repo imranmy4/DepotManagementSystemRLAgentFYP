@@ -211,3 +211,30 @@ def test_age_mean_drawn_per_episode():
         means.append(env.ep_age_mean)
     assert min(means) < 25 and max(means) > 70 and all(5 <= m <= 90 for m in means)
     assert env.grid.max() <= 365 + 1
+
+
+def test_warmstart_inverted_pairs():
+    """Each affected stack has exactly one adjacent pair swapped; contents and fill unchanged."""
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(warmstart=0.6, warmstart_age_mean=40, warmstart_age_max=365,
+                               warmstart_inverted_max=1.0, max_in=0, max_out=0, n_ticks=1))
+    shares = []
+    for seed in range(10):
+        env.reset(seed=seed)
+        g = env.grid
+        occ = g >= 0
+        assert (occ[..., 1:] <= occ[..., :-1]).all()                 # still filled bottom-up
+        inv = occ[..., 1:] & occ[..., :-1] & (g[..., 1:] > g[..., :-1])
+        assert (inv.sum(axis=3) <= 1).all()                          # at most one pair per stack
+        multi = occ.sum(axis=3) >= 2
+        shares.append((inv.sum(axis=3)[multi] > 0).mean())
+    assert max(shares) > 0.3 and min(shares) < max(shares)           # drawn per episode
+
+
+def test_warmstart_inverted_off_keeps_stacks_sorted():
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(warmstart=0.6, warmstart_age_mean=40, warmstart_inverted_max=0.0))
+    env.reset(seed=3)
+    g = env.grid
+    both = (g[..., 1:] >= 0) & (g[..., :-1] >= 0)
+    assert (g[..., 1:][both] <= g[..., :-1][both]).all()
