@@ -4,7 +4,7 @@ from gymnasium import spaces
 from dataclasses import dataclass
 
 from depot.reward import RewardConfig, RewardCalculator
-from depot.reshuffle import MinMaxReshuffler
+from depot.reshuffle import RESHUFFLERS
 from depot.shape import centre_depth, profile_caps
 
 @dataclass
@@ -48,6 +48,9 @@ class DepotConfig:
     # n_tiers in the block's innermost ring and drops this many tiers per ring towards the edge
     # (depot.shape.profile_caps). 0 = no cap.
     profile_step: int = 1
+    # Where blocking containers are moved on a retrieval: "minmax" (Caserta et al. 2009, the
+    # original) or "ranked" (MinMax extended with distance and stack shape; depot.reshuffle).
+    reshuffler: str = "minmax"
 
 
 class DepotEnv(gym.Env):
@@ -107,7 +110,9 @@ class DepotEnv(gym.Env):
         self.crane_pos = np.array([0, 0, 0], dtype=np.int32)
 
         self.reward_calc = RewardCalculator(reward_config or RewardConfig(), self)
-        self.reshuffler  = MinMaxReshuffler(self)
+        assert c.reshuffler in RESHUFFLERS, \
+            f"reshuffler={c.reshuffler!r}, choose one of {sorted(RESHUFFLERS)}"
+        self.reshuffler  = RESHUFFLERS[c.reshuffler](self)
         self._tick_penalty = 0.0   # idle + overdue penalty of the ticks ended this step
 
     def _get_obs(self) -> np.ndarray:
@@ -462,7 +467,7 @@ class DepotEnv(gym.Env):
         Retrieve container at (bl, ba, r, h).
         Relocates containers above target via MinMax.
         Returns (crane Manhattan distance, per-relocation block distances, relocation moves
-        as returned by MinMaxReshuffler.relocate_above).
+        as returned by Reshuffler.relocate_above).
         """
         assert self.grid[bl, ba, r, h] >= 0, f"Slot ({bl},{ba},{r},{h}) is empty"
 
@@ -484,7 +489,7 @@ class DepotEnv(gym.Env):
 
     def plan_relocations(self, bl: int, ba: int, r: int, h: int) -> list:
         """Relocations the reshuffler would make to retrieve (bl, ba, r, h), without changing
-        the grid. Same move tuples as MinMaxReshuffler.relocate_above."""
+        the grid. Same move tuples as Reshuffler.relocate_above."""
         saved = self.grid
         self.grid = saved.copy()
         try:
