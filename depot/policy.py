@@ -23,7 +23,8 @@ def _mlp(n_in, hidden, n_out):
 
 class SlotNetwork(nn.Module):
     """Actor: per-action scores (logits). Critic: value features from a yard summary.
-    Defaults match TrainConfig (slot_hidden, slot_context, slot_value_hidden, slot_age_scale)."""
+    Defaults match TrainConfig (slot_hidden, slot_context, slot_value_hidden); slot_age_scale is
+    resolved per run (config.resolve_age_scale; 6.0 here = log(1 + 365) rounded)."""
 
     # Yard-wide inputs: mode, crane (bl, ba, r), occupancy, mean age, age std,
     # mean of the per-block oldest ages.

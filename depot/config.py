@@ -16,6 +16,7 @@ Typical use:
     depot  = apply_cli(depot, args)                          # CLI overrides
 """
 import os
+import math
 import configparser
 from dataclasses import dataclass, fields, replace
 from typing import get_type_hints
@@ -125,12 +126,23 @@ class TrainConfig:
     slot_hidden: int = 64          # hidden width of the per-stack / per-slot scorers
     slot_context: int = 64         # size of the yard-summary context vector
     slot_value_hidden: int = 256   # hidden width of the critic (two layers)
-    slot_age_scale: float = 6.0    # ages enter the network as log(1 + age) / scale (~log(1 + 365))
+    # Ages enter the network as log(1 + age) / scale. 0 = derive it from the training age range,
+    # log(1 + warmstart_age_max + n_ticks), when the run starts (resolve_age_scale).
+    slot_age_scale: float = 0.0
     # Checkpoint evaluation: every eval_freq steps, on the same eval_episodes fixed episodes,
     # spread over eval_envs parallel envs.
     eval_freq: int = 200_000
     eval_episodes: int = 50
     eval_envs: int = 10
+
+
+def resolve_age_scale(depot, train_cfg):
+    """train_cfg with slot_age_scale filled in: kept if set, else log(1 + oldest training age),
+    the oldest age being warmstart_age_max plus one episode of ageing."""
+    if train_cfg.slot_age_scale > 0:
+        return train_cfg
+    return replace(train_cfg,
+                   slot_age_scale=float(math.log1p(depot.warmstart_age_max + depot.n_ticks)))
 
 
 def resolve_config(args=None, ini_path=None):

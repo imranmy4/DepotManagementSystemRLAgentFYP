@@ -133,6 +133,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     os.makedirs(run_dir, exist_ok=True)
     tb_log = os.path.join(paths.LOGS_DIR, run_id)   # logs share the run_id, so logs <-> models match
 
+    train_cfg = configloader.resolve_age_scale(depot, train_cfg)   # 0 -> derived, pre-snapshot
     if not resume:
         # Snapshot the exact config used, so evaluation can reproduce it.
         configloader.dump_configs(os.path.join(run_dir, "config_used.ini"),
