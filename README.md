@@ -38,8 +38,7 @@ no advance knowledge of future arrivals or departures, and compare it against st
 - Containers are anonymous to the model: it sees only where they are and how long they have been
   in the yard (dwell). Real container numbers live in the database, not in the model.
 - Episodes start from a yard already in operation: 0–95 % full, with long-tailed ages
-  (up to 365 days) sorted oldest at the bottom of each stack, except that some stacks have an
-  older container just above a younger one, as past relocations leave them.
+  (up to 365 days) sorted oldest at the bottom of each stack.
 
 **Observation:** occupancy and dwell for every slot, per-stack summaries (height, top and
 oldest dwell, distance from the crane), per-block oldest dwell, and yard-level scalars.
