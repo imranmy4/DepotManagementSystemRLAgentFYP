@@ -59,24 +59,7 @@ def nearest_action(env, rng):
 
 # ─── Planner: a reasonable human yard-planner's rule of thumb ────────────────
 
-def block_rings(Ba: int, R: int):
-    """(Ba, R) ring index of each stack in a block (0 = outer edge) and the innermost
-    ring index. e.g. 4x4 -> outer 12 stacks ring 0, inner 2x2 ring 1."""
-    ba = np.arange(Ba).reshape(Ba, 1)
-    r = np.arange(R).reshape(1, R)
-    ring = np.minimum(np.minimum(ba, Ba - 1 - ba), np.minimum(r, R - 1 - r))
-    return ring, (min(Ba, R) - 1) // 2
-
-
-def profile_caps(Ba: int, R: int, H: int, step: int) -> np.ndarray:
-    """(Ba, R) pyramid height caps for one block: H in the innermost ring, dropping
-    `step` tiers per ring towards the edge (never below 1).
-    e.g. 4x4, H=6, step=1 -> outer 12 stacks cap 5, inner 2x2 cap 6."""
-    ring, inner = block_rings(Ba, R)
-    return np.maximum(1, H - step * (inner - ring))
-
-
-def planner_action(env, rng, profile_step):
+def planner_action(env, rng):
     """Strong heuristic baseline — what a sensible yard planner would do.
 
     Outbound: containers past the release deadline (reward max_age) go out first; otherwise, and
@@ -107,9 +90,8 @@ def planner_action(env, rng, profile_step):
         return _pick_best(valid, scores, rng, maximize=True)
 
     tol = env.reward_calc.config.cliff_tol
-    caps = profile_caps(env.Ba, env.R, env.H, profile_step)   # pyramid: cap drops per ring
-    ring, inner = block_rings(env.Ba, env.R)
-    center_depth = ring / inner if inner > 0 else np.zeros_like(ring, dtype=float)
+    caps = env.stack_caps                  # pyramid: cap drops per ring (DepotConfig.profile_step)
+    center_depth = env.centre_depth
     stack_max = env.grid.max(axis=3)                              # -1 for empty stacks
     keys = []
     for _, bl, ba, r in decoded:

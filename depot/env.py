@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from depot.reward import RewardConfig, RewardCalculator
 from depot.reshuffle import MinMaxReshuffler
+from depot.shape import centre_depth, profile_caps
 
 @dataclass
 class DepotConfig:
@@ -43,6 +44,10 @@ class DepotConfig:
     # warmstart stacks (2+ containers) that get one adjacent pair swapped, so an older container
     # sits directly above a younger one. 0 = fully sorted stacks.
     warmstart_inverted_max: float = 0.0
+    # Stack-shape preference (pyramid > flat > outer-ring-heavy > towers): a stack's height cap is
+    # n_tiers in the block's innermost ring and drops this many tiers per ring towards the edge
+    # (depot.shape.profile_caps). 0 = no cap.
+    profile_step: int = 1
 
 
 class DepotEnv(gym.Env):
@@ -58,6 +63,10 @@ class DepotEnv(gym.Env):
         assert c.block_rows >= 1 and self.B % c.block_rows == 0, \
             f"n_blocks={self.B} not divisible by block_rows={c.block_rows}"
         self.block_cols = self.B // c.block_rows
+        # Per-stack shape geometry of one block (same for every block): pyramid height caps and
+        # closeness to the block centre (0 edge .. 1 innermost ring).
+        self.stack_caps = profile_caps(self.Ba, self.R, self.H, c.profile_step)
+        self.centre_depth = centre_depth(self.Ba, self.R)
 
         # Action space sizes
         self.n_inbound  = self.B * self.Ba * self.R

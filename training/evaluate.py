@@ -44,8 +44,6 @@ class EvalConfig:
     stress_fills: str = "0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,0.95"
     stress_age_means: str = "30,90"
     stress_age_max: float = 365.0  # cap on pre-filled ages in the --stress grid
-    # Planner baseline: the pyramid height cap drops this many tiers per ring towards the edge.
-    planner_profile_step: int = 1
 
 
 def _floats(text):
@@ -302,15 +300,14 @@ def stress_scenarios(eval_cfg):
             for f in _floats(eval_cfg.stress_fills)]
 
 
-def _baseline_policies(eval_cfg):
+def _baseline_policies():
     """Fresh baseline policies with a fixed tie-break RNG (recreate per scenario)."""
     rng = np.random.default_rng(0)
-    step = eval_cfg.planner_profile_step
     return {
         "Random":  lambda env, obs: random_action(env, rng),
         "FIFO":    lambda env, obs: fifo_action(env, rng),
         "Nearest": lambda env, obs: nearest_action(env, rng),
-        "Planner": lambda env, obs: planner_action(env, rng, step),
+        "Planner": lambda env, obs: planner_action(env, rng),
     }
 
 
@@ -364,7 +361,7 @@ def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_polic
     cols = [(k, lab, hib, fmt) for k, lab, _, hib, fmt in SUMMARY_COLS]
     for i, (name, delta) in enumerate(scenarios, 1):
         depot = dataclasses.replace(fixed, **delta)
-        policies = {**_baseline_policies(eval_cfg), **agent_policies}
+        policies = {**_baseline_policies(), **agent_policies}
         _, perf = _run_all(policies, depot, reward_config, n)
         scen_perf[name] = perf
         _print_table(f"[{i}/{len(scenarios)}] {name}  "
@@ -439,7 +436,7 @@ def main():
         return
 
     n = args.episodes or eval_cfg.n_episodes
-    policies = {**_baseline_policies(eval_cfg), **agent_policies}
+    policies = {**_baseline_policies(), **agent_policies}
     results, perf = _run_all(policies, depot_config, reward_config, n)
 
     d = depot_config
