@@ -15,12 +15,12 @@ class DepotConfig:
     n_bays:   int = 4
     n_rows:   int = 4
     n_tiers:  int = 6
-    n_ticks:  int = 30
-    max_in:   int = 5
-    max_out:  int = 5
+    n_ticks:  int = 30   # episode length in ticks (1 tick = 1 day)
+    max_in:   int = 5    # inbound containers per tick, drawn uniformly from 0..max_in
+    max_out:  int = 5    # outbound orders per tick, drawn uniformly from 0..max_out
     # Fraction of yard capacity (0.0–1.0) to pre-fill at reset, spread flat across stacks.
-    # Applied in both training and evaluation (snapshotted in config_used.ini) so the
-    # regime is identical for fairness. 0.0 = start empty.
+    # Snapshotted in config_used.ini, so a plain evaluation uses the training regime
+    # (--stress replaces it with its own fill/age grid). 0.0 = start empty.
     warmstart: float = 0.0
     # Per-episode variety (domain randomisation; all off by default = fixed conditions):
     # warmstart_max > warmstart -> each episode's fill is drawn uniformly in that range.
@@ -74,7 +74,7 @@ class DepotEnv(gym.Env):
                          + n_stack_feat * stack_size
                          + max_d_size + scalar_size)
 
-        # Gymnasium spaces. Every feature is now >= 0 (empty slots encode as 0 in the
+        # Gymnasium spaces. Every feature is >= 0 (empty slots encode as 0 in the
         # dwell channel and are flagged by the occupancy channel), so low=0.
         self.action_space = spaces.Discrete(self.n_actions)
         self.observation_space = spaces.Box(
@@ -94,21 +94,22 @@ class DepotEnv(gym.Env):
 
         self.reward_calc = RewardCalculator(reward_config or RewardConfig(), self)
         self.reshuffler  = MinMaxReshuffler(self)
-        self._tick_penalty = 0.0   # idle penalty of the ticks ended during the current step
-        self._last_breakdown = {}  # for logging
+        self._tick_penalty = 0.0   # idle + overdue penalty of the ticks ended this step
 
     def _get_obs(self) -> np.ndarray:
-        """# Build flat observation vector.
+        """Flat observation vector, in this order (empty slots/stacks/blocks read 0, never -1):
 
-        ## Grid channels (B, Ba, R, H):
-        - occupancy: 1 if slot occupied, 0 if empty
-        - dwell: how long the container in the slot has been there; 0 for empty slots (because of the occupancy channel, no -1 sentinel needed)
-        
-        ## Per-stack summaries (B, Ba, R):
-        - height: how many tiers are occupied
-        - top_dwell: dwell of the topmost container (0 for empty stacks)
-        - max_dwell: dwell of the oldest container (0 for empty stacks)
-        - dist_to_cr: Manhattan distance from the stack to the crane's current position
+        Grid channels (B, Ba, R, H):
+        - occupancy: 1 if the slot is occupied, 0 if empty
+        - dwell: age of the container in the slot (0 when empty; occupancy tells them apart)
+        Per-stack summaries (B, Ba, R):
+        - height: number of occupied tiers
+        - top_dwell: age of the topmost container
+        - max_dwell: age of the oldest container
+        - dist_to_cr: crane distance from the stack to the crane's current position
+        Scalars (8): mode (0 inbound / 1 outbound), tick, crane position (bl, ba, r),
+        occupancy ratio, mean and std of the ages in the yard
+        Per block (B): age of the oldest container in the block
         """
         occupied_mask = self.grid >= 0                       # (B, Ba, R, H)
         occupancy = occupied_mask.astype(np.float32)         # 1 occupied / 0 empty
@@ -121,7 +122,7 @@ class DepotEnv(gym.Env):
         top_dwell = np.take_along_axis(self.grid, top_idx[..., None], axis=3)[..., 0]
         top_dwell = np.where(heights > 0, top_dwell, 0).astype(np.float32)
 
-        # Oldest container anywhere in the stack; 0 for empty stacks (-1 max otherwise).
+        # Oldest container anywhere in the stack; 0 for empty stacks (their raw max is -1).
         stack_max = self.grid.max(axis=3)
         max_dwell = np.where(stack_max >= 0, stack_max, 0).astype(np.float32)
 
@@ -172,7 +173,8 @@ class DepotEnv(gym.Env):
         """
         Build boolean mask of length n_actions.
         Inbound mode  → only inbound indices valid (and only stacks with free tiers)
-        Outbound mode → only outbound indices valid (and only occupied slots)
+        Outbound mode → only outbound indices valid: occupied slots whose containers above
+                        fit in the free tiers outside their stack
         """
         mask = np.zeros(self.n_actions, dtype=bool)
 
@@ -294,7 +296,7 @@ class DepotEnv(gym.Env):
 
         self._update_mode_or_advance()
 
-        # Idle penalty of every tick that ended during this step
+        # Tick penalty (idle + overdue) of every tick that ended during this step
         if self._tick_penalty:
             reward += self._tick_penalty
             breakdown["tick_penalty"] = self._tick_penalty
@@ -302,7 +304,6 @@ class DepotEnv(gym.Env):
         terminated = self.tick >= self.config.n_ticks
         truncated = False
 
-        self._last_breakdown = breakdown
         info = {"reward_breakdown": breakdown}
 
         return self._get_obs(), float(reward), terminated, truncated, info
@@ -393,7 +394,7 @@ class DepotEnv(gym.Env):
         the tick).
 
         - outbound demand is impossible from an empty yard  -> dropped
-        - inbound demand is impossible into a full yard      -> dropped (full-drop edge)
+        - inbound demand is impossible into a full yard      -> dropped
         - outbound first when the yard can cover it, or when no inbound demand remains;
           otherwise inbound
         """
@@ -426,7 +427,8 @@ class DepotEnv(gym.Env):
         """
         Retrieve container at (bl, ba, r, h).
         Relocates containers above target via MinMax.
-        Returns (crane Manhattan distance, per-relocation block distances).
+        Returns (crane Manhattan distance, per-relocation block distances, relocation moves
+        as returned by MinMaxReshuffler.relocate_above).
         """
         assert self.grid[bl, ba, r, h] >= 0, f"Slot ({bl},{ba},{r},{h}) is empty"
 
@@ -457,7 +459,7 @@ class DepotEnv(gym.Env):
             self.grid = saved
 
     def _end_tick(self):
-        """Age containers by one tick, advance the tick and add its idle penalty."""
+        """Age containers by one tick, advance the tick and add its idle + overdue penalty."""
         self.grid[self.grid >= 0] += 1
         self.tick += 1
         self._tick_penalty += self.reward_calc.tick_penalty()
@@ -481,7 +483,7 @@ class DepotEnv(gym.Env):
         if self.mode == 0:  # finished an inbound
             if self.n_in_remaining > 0 and not self._yard_full():
                 return  # keep placing
-            self.n_in_remaining = 0  # drop inbound that no longer fits (full-drop edge)
+            self.n_in_remaining = 0  # drop inbound that no longer fits (yard full)
             if self.n_out_remaining > 0 and self._yard_occupancy() > 0:
                 self.mode = 1
             else:

@@ -8,8 +8,9 @@ Config comes from configs/config.ini; any field can be overridden on the CLI.
     python training/train.py --resume [run_id]        # continue a run from its checkpoint
 
 Precedence: dataclass defaults < config.ini < CLI override.
-The resolved config is snapshotted to models/<run_id>/config_used.ini so evaluation
-always uses the exact config a model was trained with.
+The resolved config is snapshotted to models/<run_id>/config_used.ini so evaluation and
+deployment always use the exact yard and reward a model was trained with ([eval] settings
+come from the current config.ini).
 """
 import os
 import argparse
@@ -63,7 +64,7 @@ class _SaveVecNormalize(BaseCallback):
         return True
 
 
-# Direct MaskablePPO constructor kwargs (net_arch is handled separately via policy_kwargs).
+# Direct MaskablePPO constructor kwargs (network settings go via policy_kwargs, see policy_setup).
 PPO_KEYS = ["learning_rate", "n_steps", "batch_size", "n_epochs",
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef"]
 
@@ -116,15 +117,18 @@ def _resume_run_dir(resume):
     return run_dir
 
 
-def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_current=True):
+def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_current=True,
+          run_id=None):
+    """Train (or resume) a run; returns its run_id. `run_id` names a new run (default: a fresh
+    timestamped id)."""
     target_total = total_timesteps if total_timesteps is not None else train_cfg.total_timesteps
 
-    # Each run gets its own folder; CURRENT points at the default run for eval/dashboard.
+    # Each run gets its own folder; CURRENT points at the default run for evaluate/promote.
     if resume:
         run_dir = _resume_run_dir(resume)
         run_id = os.path.basename(run_dir.rstrip("/"))
     else:
-        run_id = runs.new_run_id()
+        run_id = run_id or runs.new_run_id()
         run_dir = runs.run_dir(run_id)
     os.makedirs(run_dir, exist_ok=True)
     tb_log = os.path.join(paths.LOGS_DIR, run_id)   # logs share the run_id, so logs <-> models match
@@ -155,7 +159,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
               f"({done} done) -> {steps} more to reach {target_total}")
         if steps == 0:
             print("[resume] already at target; nothing to do.")
-            return
+            return run_id
     else:
         steps = target_total
         model = MaskablePPO(
@@ -177,10 +181,11 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     # Periodically evaluate on a held-out env and keep the best checkpoint (best_model.zip).
     # The final model is not necessarily the best, since reward is non-monotonic. The eval
     # env is VecNormalize-wrapped so MaskableEvalCallback syncs the obs-normalisation stats
-    # from the training env before each eval; norm_reward is off there so the reported eval
-    # reward is raw. callback_on_new_best snapshots the matching normalizer alongside
-    # best_model so it is always evaluable.
-    eval_env = make_vec_env(depot, reward, train_cfg.eval_envs, norm_obs=norm_obs)  # speed only
+    # from the training env before each eval (policy = mlp only; the slot policy uses raw
+    # observations); norm_reward is off there so the reported eval reward is raw.
+    # callback_on_new_best snapshots the matching normalizer alongside best_model so it is
+    # always evaluable. eval_envs parallel envs only speed the evaluation up.
+    eval_env = make_vec_env(depot, reward, train_cfg.eval_envs, norm_obs=norm_obs)
     eval_env.training = False
     eval_env.norm_reward = False
     save_best_vn = _SaveVecNormalize(vec_env, os.path.join(run_dir, "best_vec_normalize.pkl"))
@@ -201,18 +206,19 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     model.save(os.path.join(run_dir, "depot_ppo_final"))
     vec_env.save(os.path.join(run_dir, "vec_normalize.pkl"))
     if set_current:
-        runs.write_current(run_id)        # this run becomes the default for eval/dashboard
+        runs.write_current(run_id)        # this run becomes the default for evaluate/promote
     print(f"Training complete for run '{run_id}' ({steps} steps) ✓")
+    return run_id
 
 
 def main():
     ap = argparse.ArgumentParser(description="Train the depot agent.")
     ap.add_argument("--smoke", action="store_true",
-                    help="tiny step budget just to verify the harness runs end-to-end "
-                         "(does not move CURRENT)")
+                    help="tiny step budget just to verify the harness runs end-to-end; "
+                         "the run is deleted afterwards (also on failure)")
     ap.add_argument("--resume", nargs="?", const="__latest__", default=None,
                     help="resume training from a run's latest checkpoint: latest run by "
-                         "default, or pass a run id / path (e.g. --resume run_20260603-194312)")
+                         "default, or pass a run id / path (e.g. --resume run_20261118-190755)")
     # Auto-generated --field overrides for every config field.
     configloader.add_cli_args(ap, DepotConfig)
     configloader.add_cli_args(ap, RewardConfig)
@@ -220,11 +226,20 @@ def main():
     args = ap.parse_args()
 
     depot, reward, train_cfg = resolve_config(args)
-    steps = train_cfg.n_steps * train_cfg.n_envs * 2 if args.smoke else None
-    if args.smoke:
-        print(f"[smoke] running for {steps} steps to verify wiring")
-    train(depot, reward, train_cfg, total_timesteps=steps, resume=args.resume,
-          set_current=not args.smoke)
+    if not args.smoke:
+        train(depot, reward, train_cfg, resume=args.resume)
+        return
+
+    if args.resume:
+        ap.error("--smoke cannot be combined with --resume (the smoke run is deleted afterwards)")
+    steps = train_cfg.n_steps * train_cfg.n_envs * 2
+    run_id = runs.new_run_id()
+    print(f"[smoke] running for {steps} steps to verify wiring")
+    try:
+        train(depot, reward, train_cfg, total_timesteps=steps, set_current=False, run_id=run_id)
+    finally:
+        runs.discard_run(run_id)
+        print(f"[smoke] run '{run_id}' discarded")
 
 
 if __name__ == "__main__":

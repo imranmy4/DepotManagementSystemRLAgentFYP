@@ -7,7 +7,7 @@ any setting can be overridden on the command line as `--<setting> value`
 ## Train (`train.py`)
 
 ```bash
-python training/train.py --smoke                 # ~30k steps: checks the wiring, does not set CURRENT
+python training/train.py --smoke                 # ~30k steps: checks the wiring, then deleted
 python training/train.py                         # full run: config.ini as is
 python training/train.py --seed 1 --total_timesteps 5000000   # overrides
 python training/train.py --w_reshuffle 4         # any [depot] / [reward] / [train] setting
@@ -23,7 +23,7 @@ python training/train.py --device cpu            # without a GPU (much slower)
 - Every 200k steps the current model plays the same 50 fixed episodes; the best one is kept as
   `best_model`. The learning curve flattens after about 5–6M steps; a full 10M-step run takes
   about 2 hours on a GPU.
-- Results are reported over 3 seeds (`--seed 0`, `1`, `2`).
+- Final results use 3 seeds (`--seed 0`, `1`, `2`).
 
 ### Run folders
 Each run gets `models/<run_id>/` (`run_YYYYmmdd-HHMMSS`) and `logs/<run_id>/`:

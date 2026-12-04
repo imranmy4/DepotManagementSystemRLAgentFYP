@@ -1,8 +1,10 @@
 """Config: INI file <-> dataclasses <-> CLI overrides.
 
-The dataclasses (DepotConfig, RewardConfig, TrainConfig) are the single source of
-truth for field names, types, and defaults. This module just moves values between
-them, a config.ini, and argparse — it hardcodes no field names itself.
+The dataclasses (DepotConfig, RewardConfig, TrainConfig here, EvalConfig in
+training/evaluate.py) are the single source of truth for field names, types, and
+defaults. This module just moves values between them, a config.ini, and argparse —
+it hardcodes no field names itself. load_run_config rebuilds the depot and reward
+settings a run was trained with, from its config_used.ini snapshot.
 
 Precedence (lowest to highest):
     dataclass defaults  <  config.ini  <  CLI override
@@ -24,6 +26,7 @@ from depot.reward import LEGACY_REWARD_FIELDS, RewardConfig
 
 
 def _str2bool(v):
+    """ini/CLI string -> bool ("1", "true", "yes", "on" -> True); used for bool fields only."""
     return str(v).strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -37,6 +40,7 @@ def _cast(value, typ):
 
 
 def read_ini(path=None):
+    """Parse an ini file (default configs/config.ini); values stay strings until _cast."""
     parser = configparser.ConfigParser()
     parser.read(path or paths.CONFIG_INI)
     return parser
@@ -108,13 +112,11 @@ class TrainConfig:
     # Main guard against the high-approx_kl / high-clip_fraction thrashing PPO falls into
     # on long-episode, large-reward regimes. Set 0 to disable (-> None in train()).
     target_kl: float = 0.03
-    # Hidden layer sizes for both the policy and value MLP heads, comma-separated.
+    # Hidden layer sizes of the policy and value heads, comma-separated, when policy = "mlp";
+    # ignored by the slot policy.
     net_arch: str = "256,256"
     vf_coef: float = 0.5   # value function loss coefficient (relative to policy loss)
-    # Intra-op threads for the PyTorch update. More is not faster for a 256x256 MLP:
-    # measured on a 6P+4E / 16-thread laptop, 4 threads beat the default (8) by ~30%
-    # and 16 was ~5x slower. 0 = leave PyTorch's default.
-    torch_threads: int = 4
+    torch_threads: int = 4   # intra-op threads for the PyTorch update; 0 = PyTorch's default
     # Seed for the model and the training/eval envs (reproducible runs).
     seed: int = 0
     # Policy network: "slot" = per-slot scoring (depot.policy.SlotPolicy, raw observations),

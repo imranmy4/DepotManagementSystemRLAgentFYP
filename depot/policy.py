@@ -1,20 +1,22 @@
 """Per-slot scoring policy for MaskablePPO.
 
-Every action gets its logit from one small network shared by all positions: a placement is scored
-from its stack's features, a retrieval from its slot's features, both with a summary of the whole
-yard as context. Learning "the oldest accessible container near the crane" is then the same
-comparison at every slot, instead of separate output weights per slot as in a flat MLP.
+Every action gets its logit from one small scorer per action type (placement, retrieval), each
+shared by all positions: a placement is scored from its stack's features, a retrieval from its
+slot's and its stack's features, both with a summary of the whole yard as context. Learning "the
+oldest accessible container near the crane" is then the same comparison at every slot, instead of
+separate output weights per slot as in a flat MLP.
 
 Works on the raw (unnormalised) observation of DepotEnv; the yard dimensions come from
 policy_kwargs (`yard=(B, Ba, R, H)`, `max_dist`). With `max_age` (the release deadline in days)
 each slot and stack also gets an overdue flag and its distance to the deadline: on the log-age
-scale alone the deadline is a ~1 % difference in the input.
+scale alone, 150 vs 160 days differ by only ~0.01 in the input.
 """
 import torch as th
 from torch import nn
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
 def _mlp(n_in, hidden, n_out):
+    """Two hidden ReLU layers of width `hidden`, then a linear output of size `n_out`."""
     return nn.Sequential(nn.Linear(n_in, hidden), nn.ReLU(),
                          nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, n_out))
 
@@ -23,6 +25,8 @@ class SlotNetwork(nn.Module):
     """Actor: per-action scores (logits). Critic: value features from a yard summary.
     Defaults match TrainConfig (slot_hidden, slot_context, slot_value_hidden, slot_age_scale)."""
 
+    # Yard-wide inputs: mode, tick, crane (bl, ba, r), occupancy, mean age, age std,
+    # mean of the per-block oldest ages.
     N_GLOBAL = 9
 
     def __init__(self, yard, max_dist, hidden=64, context=64, value_hidden=256, max_age=None,
@@ -71,6 +75,8 @@ class SlotNetwork(nn.Module):
                 th.clamp((age - self.max_age) / self.max_age, -1.0, 1.0) * p]
 
     def _features(self, obs):
+        """Observation -> (stack (n,B,Ba,R,N_STACK), slot (n,B,Ba,R,H,N_SLOT),
+        yard (n, 2*N_STACK): mean and max of the stack features, glob (n, N_GLOBAL))."""
         occ, dwell, height, top, smax, dist, sc, block_max = self._parse(obs)
         n, B, Ba, R, H = obs.shape[0], self.B, self.Ba, self.R, self.H
         h = height / H
@@ -95,6 +101,7 @@ class SlotNetwork(nn.Module):
                          *self._deadline(dwell, occ > 0)], dim=-1)
 
         yard = th.cat([stack.mean(dim=(1, 2, 3)), stack.amax(dim=(1, 2, 3))], dim=-1)
+        # tick / 30 is hard-coded; removed with open item R2 (tick leaves the observation).
         glob = th.stack([sc[:, 0], sc[:, 1] / 30.0, sc[:, 2] / max(B - 1, 1), sc[:, 3] / max(Ba - 1, 1),
                          sc[:, 4] / max(R - 1, 1), sc[:, 5], self._age(sc[:, 6]), self._age(sc[:, 7]),
                          self._age(block_max).mean(-1)], dim=-1)

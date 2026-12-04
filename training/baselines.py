@@ -7,8 +7,7 @@ one of the three competing objectives the agent must trade off:
   - random   : uninformed floor — uniform over valid actions
   - fifo     : minimise idle time — retrieve the oldest container
   - nearest  : minimise crane travel — retrieve the container nearest the crane
-  - planner  : strong rule-of-thumb baseline balancing all three (see planner_action);
-               the bar the agent must clear to show RL adds value over hand-written rules
+  - planner  : strong rule-of-thumb baseline balancing all three
 
 FIFO and Nearest share the SAME inbound rule (place on the shortest stack) so
 they differ only in their retrieval strategy. That isolates the outbound
