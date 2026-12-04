@@ -144,6 +144,25 @@ def test_full_episode_runs_to_termination():
     print(f"Full episode ran to termination in {steps} steps ✓")
 
 
+def test_episode_end_is_truncated_not_terminated():
+    """n_ticks is a training cut-off, not the end of the depot: PPO bootstraps the last state."""
+    env = fresh_env(n_ticks=3)
+    terminated = truncated = False
+    while not (terminated or truncated):
+        mask = env.action_masks()
+        _, _, terminated, truncated, _ = env.step(int(np.flatnonzero(mask)[0]))
+    assert truncated and not terminated
+    assert env.tick >= env.config.n_ticks
+
+
+def test_tick_not_in_observation():
+    """Scalars are mode, crane (3), occupancy, mean and std age: tick does not change the obs."""
+    env = fresh_env(n_ticks=30)
+    obs = env._get_obs()
+    env.tick += 7
+    assert np.array_equal(obs, env._get_obs())
+
+
 if __name__ == "__main__":
     test_inbound_places_at_lowest_free_tier()
     test_inbound_decrements_queue()

@@ -25,9 +25,9 @@ class SlotNetwork(nn.Module):
     """Actor: per-action scores (logits). Critic: value features from a yard summary.
     Defaults match TrainConfig (slot_hidden, slot_context, slot_value_hidden, slot_age_scale)."""
 
-    # Yard-wide inputs: mode, tick, crane (bl, ba, r), occupancy, mean age, age std,
+    # Yard-wide inputs: mode, crane (bl, ba, r), occupancy, mean age, age std,
     # mean of the per-block oldest ages.
-    N_GLOBAL = 9
+    N_GLOBAL = 8
 
     def __init__(self, yard, max_dist, hidden=64, context=64, value_hidden=256, max_age=None,
                  age_scale=6.0):
@@ -57,8 +57,8 @@ class SlotNetwork(nn.Module):
         dwell = obs[:, c:2 * c].view(n, B, Ba, R, H)
         o = 2 * c
         height, top, smax, dist = (obs[:, o + i * s:o + (i + 1) * s].view(n, B, Ba, R) for i in range(4))
-        sc = obs[:, o + 4 * s:o + 4 * s + 8]             # mode, tick, crane(3), occ_ratio, mean, std
-        block_max = obs[:, o + 4 * s + 8:o + 4 * s + 8 + B]
+        sc = obs[:, o + 4 * s:o + 4 * s + 7]             # mode, crane(3), occ_ratio, mean, std
+        block_max = obs[:, o + 4 * s + 7:o + 4 * s + 7 + B]
         return occ, dwell, height, top, smax, dist, sc, block_max
 
     def _age(self, x):
@@ -101,9 +101,9 @@ class SlotNetwork(nn.Module):
                          *self._deadline(dwell, occ > 0)], dim=-1)
 
         yard = th.cat([stack.mean(dim=(1, 2, 3)), stack.amax(dim=(1, 2, 3))], dim=-1)
-        # tick / 30 is hard-coded; removed with open item R2 (tick leaves the observation).
-        glob = th.stack([sc[:, 0], sc[:, 1] / 30.0, sc[:, 2] / max(B - 1, 1), sc[:, 3] / max(Ba - 1, 1),
-                         sc[:, 4] / max(R - 1, 1), sc[:, 5], self._age(sc[:, 6]), self._age(sc[:, 7]),
+        glob = th.stack([sc[:, 0], sc[:, 1] / max(B - 1, 1), sc[:, 2] / max(Ba - 1, 1),
+                         sc[:, 3] / max(R - 1, 1), sc[:, 4],
+                         self._age(sc[:, 5]), self._age(sc[:, 6]),
                          self._age(block_max).mean(-1)], dim=-1)
         return stack, slot, yard, glob
 

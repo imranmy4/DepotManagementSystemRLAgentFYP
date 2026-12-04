@@ -28,11 +28,6 @@ from app.db.operations import (
 from app.db.seed import LayoutMismatch, layout_diff
 from app.settings import settings
 
-# Tick fed to the policy: the observation still contains it, and the middle of a training
-# episode avoids end-of-episode behaviour (until tick is removed from the observation).
-DEPLOY_TICK = 15
-
-
 class NoValidAction(RuntimeError):
     """The order cannot be served in the current yard (outbound from empty, inbound into full)."""
 
@@ -78,7 +73,6 @@ def build_env(session: Session, policy: Policy | YardConfig, order_type: OrderTy
     for c in current_yard(session):
         env.grid[c.pos] = dwell_ticks(c.arrived_at, now, settings.tick_seconds)
     env.crane_pos = np.array(crane_position(session), dtype=np.int32)
-    env.tick = DEPLOY_TICK
     inbound = order_type == OrderType.INBOUND
     env.mode = 0 if inbound else 1
     env.n_in_remaining, env.n_out_remaining = (1, 0) if inbound else (0, 1)

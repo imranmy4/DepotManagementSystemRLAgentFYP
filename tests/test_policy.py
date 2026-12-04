@@ -40,6 +40,22 @@ def test_parsed_features_match_action_positions():
         assert np.isclose(stack_flat[a][0].item() * CFG.n_tiers, heights[bl, ba, r])
 
 
+def test_global_features_match_env_scalars():
+    """_parse / glob read the scalars at the right indices (guards the obs layout)."""
+    net, env = _net_and_env()
+    env.crane_pos = np.array([3, 2, 1])
+    _, _, _, glob = net._features(th.as_tensor(env._get_obs()).unsqueeze(0))
+    g = glob[0]
+    occ = env.grid[env.grid >= 0]
+    assert glob.shape[-1] == net.N_GLOBAL == 8
+    assert g[0].item() == float(env.mode)
+    assert np.allclose([g[1].item() * (CFG.n_blocks - 1), g[2].item() * (CFG.n_bays - 1),
+                        g[3].item() * (CFG.n_rows - 1)], [3, 2, 1], atol=1e-5)
+    assert np.isclose(g[4].item(), occ.size / env.grid.size, atol=1e-6)
+    assert np.isclose(g[5].item(), np.log1p(occ.mean()) / 6.0, atol=1e-5)
+    assert np.isclose(g[6].item(), np.log1p(occ.std()) / 6.0, atol=1e-5)
+
+
 def test_retrieval_score_shared_across_slots():
     """Two slots with identical local features and context get identical scores."""
     net, env = _net_and_env()

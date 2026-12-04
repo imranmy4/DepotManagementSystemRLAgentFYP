@@ -69,7 +69,7 @@ class DepotEnv(gym.Env):
         n_grid_ch    = 2   # occupancy, dwell
         n_stack_feat = 4   # height, top_dwell, max_dwell, dist_to_cr
         max_d_size   = self.B
-        scalar_size  = 8   # mode, tick, crane_pos(3), occ, mean_d, std_d
+        scalar_size  = 7   # mode, crane_pos(3), occ, mean_d, std_d (no tick: see step)
         self.obs_size = (n_grid_ch * grid_size
                          + n_stack_feat * stack_size
                          + max_d_size + scalar_size)
@@ -87,6 +87,7 @@ class DepotEnv(gym.Env):
         # Internal env state (initialised properly in reset)
         self.grid = None
         self.mode = 0
+        # Day counter: ends the episode at n_ticks and bounds quiet-day skipping; not observed.
         self.tick = 0
         self.n_in_remaining  = 0
         self.n_out_remaining = 0
@@ -107,7 +108,7 @@ class DepotEnv(gym.Env):
         - top_dwell: age of the topmost container
         - max_dwell: age of the oldest container
         - dist_to_cr: crane distance from the stack to the crane's current position
-        Scalars (8): mode (0 inbound / 1 outbound), tick, crane position (bl, ba, r),
+        Scalars (7): mode (0 inbound / 1 outbound), crane position (bl, ba, r),
         occupancy ratio, mean and std of the ages in the yard
         Per block (B): age of the oldest container in the block
         """
@@ -159,7 +160,6 @@ class DepotEnv(gym.Env):
             max_dwell.flatten(),
             dist_to_cr.flatten(),
             [float(self.mode)],
-            [float(self.tick)],
             self.crane_pos.astype(np.float32),
             [occ_ratio],
             [mean_d],
@@ -301,8 +301,10 @@ class DepotEnv(gym.Env):
             reward += self._tick_penalty
             breakdown["tick_penalty"] = self._tick_penalty
 
-        terminated = self.tick >= self.config.n_ticks
-        truncated = False
+        # The episode length is a training cut-off, not the end of the depot: truncated (not
+        # terminated) lets PPO bootstrap the value of the final state instead of treating it as 0.
+        terminated = False
+        truncated = self.tick >= self.config.n_ticks
 
         info = {"reward_breakdown": breakdown}
 
