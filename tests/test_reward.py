@@ -147,7 +147,7 @@ def test_cliff_penalty_tower():
 def test_outbound_step_has_no_shape_term():
     env = fresh_env()
     _, breakdown = env.reward_calc.compute_outbound_step(10, 2, [0])
-    assert set(breakdown) == {"dwell", "travel", "reshuffle"}
+    assert set(breakdown) == {"dwell", "late", "travel", "reshuffle"}
 
 
 def test_cliff_ignores_other_blocks():
@@ -177,3 +177,27 @@ def test_old_snapshot_with_removed_fields_loads():
                         "w_action_bonus": "0.0", "w_max_idle": "0.0"}
     cfg = load_dataclass(RewardConfig, parser, "reward")
     assert cfg.w_burial == 2.0
+
+
+def test_late_bonus_ramps_from_onset_to_deadline():
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, late_onset_frac=0.6,
+                                               max_age=150)).reward_calc
+    assert rc.late_bonus(0) == 0.0 and rc.late_bonus(90) == 0.0       # below / at the onset
+    assert np.isclose(rc.late_bonus(120), 1.5)                          # halfway: half of w_late
+    assert np.isclose(rc.late_bonus(150), 3.0)                          # deadline: one reshuffle
+    assert np.isclose(rc.late_bonus(400), 3.0)                          # capped after it
+
+
+def test_late_bonus_scales_with_the_deadline():
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, late_onset_frac=0.6,
+                                               max_age=14)).reward_calc
+    assert rc.late_bonus(8) == 0.0                                      # onset 0.6 x 14 = 8.4 d
+    assert np.isclose(rc.late_bonus(14), 3.0)
+
+
+def test_late_bonus_off_by_default_and_in_outbound_breakdown():
+    assert RewardConfig().w_late == 0.0                                 # old snapshots unchanged
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, max_age=150)).reward_calc
+    total, parts = rc.compute_outbound_step(150, 0, [])
+    assert np.isclose(parts["late"], 3.0)
+    assert np.isclose(total, parts["dwell"] + 3.0)

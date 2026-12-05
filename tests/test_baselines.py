@@ -21,7 +21,7 @@ def _exhaustive_best(env):
         age = int(env.grid[bl, ba, r, h])
         moves = env.plan_relocations(bl, ba, r, h)
         dist = env.crane_dist(env.crane_pos, (bl, ba, r))
-        scores.append(rc.dwell_reward(age) + rc.travel_penalty(dist)
+        scores.append(rc.release_bonus(age) + rc.travel_penalty(dist)
                       + rc.reshuffle_penalty([m[0] for m in moves]))
     scores = np.array(scores)
     ages = np.array([int(env.grid[tuple(env.decode_action(a)[1:])]) for a in valid])

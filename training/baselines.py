@@ -64,9 +64,10 @@ def planner_action(env, rng):
 
     Outbound: containers past the release deadline (reward max_age) go out first; otherwise, and
       among overdue ones, retrieve the container with the best immediate reward at the reward's
-      own prices: age bonus + travel penalty + reshuffle penalty of the relocations the env's
-      reshuffler would actually make (env.plan_relocations). I.e. prefer old containers, dig
-      only when the age gain outweighs the reshuffles, and prefer nearby ones.
+      own prices: age bonus (dwell + late) + travel penalty + reshuffle penalty of the
+      relocations the env's reshuffler would actually make (env.plan_relocations). I.e. prefer
+      old containers, dig only when the age gain outweighs the reshuffles, and prefer nearby
+      ones.
     Inbound: obey the same safety rules the agent is rewarded for — never create a cliff
       (> cliff_tol tiers above a neighbour) or exceed the pyramid cap. Among safe stacks,
       keep fresh containers together (youngest oldest-container first), then the lowest
@@ -87,7 +88,7 @@ def planner_action(env, rng):
         cheapest = rc.config.w_reshuffle * min(rc.config.reshuffle_mult_same,
                                                rc.config.reshuffle_mult_adjacent,
                                                rc.config.reshuffle_mult_far)
-        base = np.array([rc.dwell_reward(age) + rc.travel_penalty(env.crane_dist(env.crane_pos,
+        base = np.array([rc.release_bonus(age) + rc.travel_penalty(env.crane_dist(env.crane_pos,
                                                                                   (bl, ba, r)))
                          for (_, bl, ba, r, h), age in zip(decoded, ages)])
         optimistic = base - cheapest * n_resh

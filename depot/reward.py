@@ -1,12 +1,14 @@
-"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell (a bonus), travel and
-reshuffle on outbound; mean idle and overdue per tick. Retrieval is priced only by the ranked
-operational terms; stack shape is a placement concern.
+"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell and late (bonuses),
+travel and reshuffle on outbound; mean idle and overdue per tick. Retrieval is priced only by the
+ranked operational terms; stack shape is a placement concern.
 
-Weights follow the collaborator's ranking reshuffle > crane travel > dwell time: the full range of
-each less important term fits under one unit of the next (current 6-block yard: travel 0.3 x max
-distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age enters as
-log(1 + days), so relative age counts: doubling a box's age adds about the same bonus whether it
-is 10 or 100 days old.
+Weights follow the collaborator's ranking reshuffle > crane travel > dwell time for normal boxes:
+the full range of each less important term fits under one unit of the next (current 6-block yard:
+travel 0.3 x max distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age
+enters as log(1 + days), so relative age counts: doubling a box's age adds about the same bonus
+whether it is 10 or 100 days old. Old boxes overtake that ranking on purpose (user, 2026-12-06):
+from late_onset_frac x max_age the late bonus rises linearly to w_late (one reshuffle) at the
+deadline, and past it the per-tick overdue charge takes over.
 """
 from dataclasses import dataclass
 
@@ -42,6 +44,11 @@ class RewardConfig:
     # overdue days outweigh a reshuffle and overdue containers are worth digging out.
     max_age:             float = 150.0
     w_overdue:           float = 1.0
+    # Late bonus on release: 0 below late_onset_frac x max_age, rising linearly to w_late at
+    # max_age (and staying there), so an old box outranks travel and then a reshuffle before it
+    # is overdue. Relative to max_age, so it scales with the deadline. 0 = off (old snapshots).
+    w_late:              float = 0.0
+    late_onset_frac:     float = 0.6
 
 
 # Fields of earlier reward versions, still present in old run snapshots; ignored when loading.
@@ -92,6 +99,19 @@ class RewardCalculator:
         """Reward for releasing an old container: w·log(1 + dwell), read before removal."""
         return self.config.w_dwell * float(np.log1p(max(0.0, float(dwell))))
 
+    def late_bonus(self, dwell: float) -> float:
+        """Reward for releasing a container near its deadline: w_late · ramp from the onset age
+        (late_onset_frac · max_age) to max_age, clamped to [0, 1]; read before removal."""
+        if self.config.w_late == 0:
+            return 0.0
+        onset = self.config.late_onset_frac * self.config.max_age
+        span = max(self.config.max_age - onset, 1e-9)
+        return self.config.w_late * float(np.clip((float(dwell) - onset) / span, 0.0, 1.0))
+
+    def release_bonus(self, dwell: float) -> float:
+        """Everything a release earns for the container's age: dwell + late bonus."""
+        return self.dwell_reward(dwell) + self.late_bonus(dwell)
+
     def travel_penalty(self, dist: float) -> float:
         return -self.config.w_travel * dist
 
@@ -125,6 +145,7 @@ class RewardCalculator:
     def compute_outbound_step(self, retrieved_dwell, dist, reshuffle_dists) -> tuple[float, dict]:
         breakdown = {
             "dwell":     self.dwell_reward(retrieved_dwell),
+            "late":      self.late_bonus(retrieved_dwell),
             "travel":    self.travel_penalty(dist),
             "reshuffle": self.reshuffle_penalty(reshuffle_dists),
         }
