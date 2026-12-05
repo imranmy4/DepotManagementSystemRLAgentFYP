@@ -12,6 +12,7 @@ python training/train.py                         # full run: config.ini as is
 python training/train.py --seed 1 --total_timesteps 5000000   # overrides
 python training/train.py --w_reshuffle 4         # any [depot] / [reward] / [train] setting
 python training/train.py --resume                # continue the latest run from its last checkpoint
+                                                 # (with its own config_used.ini, not config.ini)
 python training/train.py --resume run_20261118-190755
 python training/train.py --device cpu            # without a GPU (much slower)
 ```

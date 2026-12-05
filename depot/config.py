@@ -162,10 +162,19 @@ def resolve_config(args=None, ini_path=None):
     return depot, reward, train_cfg
 
 
-def load_run_config(run_dir):
-    """(DepotConfig, RewardConfig) a run was trained with, from its config_used.ini snapshot."""
+def _read_snapshot(run_dir):
     snap = os.path.join(run_dir, "config_used.ini")
     if not os.path.exists(snap):
         raise FileNotFoundError(f"no config_used.ini in {run_dir}")
-    p = read_ini(snap)
+    return read_ini(snap)
+
+
+def load_run_config(run_dir):
+    """(DepotConfig, RewardConfig) a run was trained with, from its config_used.ini snapshot."""
+    p = _read_snapshot(run_dir)
     return load_dataclass(DepotConfig, p, "depot"), load_dataclass(RewardConfig, p, "reward")
+
+
+def load_run_train_config(run_dir):
+    """TrainConfig a run was trained with, from its snapshot (fields added later: defaults)."""
+    return load_dataclass(TrainConfig, _read_snapshot(run_dir), "train")
