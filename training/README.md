@@ -20,7 +20,9 @@ python training/train.py --device cpu            # without a GPU (much slower)
 - Algorithm: MaskablePPO (sb3-contrib) with VecNormalize on the reward, 14 environments,
   the per-slot scoring network from `depot/policy.py` (`--policy mlp` for a plain MLP).
 - Each episode starts from a randomly filled yard (0–95 %) with random container ages, and
-  random demand levels, so one model covers empty to nearly full yards.
+  random demand levels, so one model covers empty to nearly full yards. Episodes last 60–120
+  days (a window into a yard that never ends), and demand pulls the yard towards a typical
+  occupancy drawn per episode (40–85 %), as a real depot hovers around one.
 - Every 200k steps the current model plays the same 50 fixed episodes; the best one is kept as
   `best_model`. The learning curve flattens after about 5–6M steps; a full 10M-step run takes
   about 2 hours on a GPU.

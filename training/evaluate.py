@@ -290,12 +290,13 @@ def _verdict(perf, agent="Agent"):
     print(f"\n  Agent beats the best baseline on {wins} of {len(SUMMARY_COLS) - 1} operational metrics.")
 
 
-def stress_scenarios(eval_cfg):
+def stress_scenarios(eval_cfg, depot_reverts=False):
     """[(name, DepotConfig overrides)]: fixed pre-fill levels with sorted, long-tailed ages
     (the conditions the agent is trained on), per-episode randomisation off."""
     return [(f"fill {int(round(f * 100))}% age {m:g}",
              dict(warmstart=f, warmstart_aged=0.0, warmstart_age_mean=m,
-                  warmstart_age_mean_max=0.0, warmstart_age_max=eval_cfg.stress_age_max))
+                  warmstart_age_mean_max=0.0, warmstart_age_max=eval_cfg.stress_age_max,
+                  demand_target_fill=f if depot_reverts else 0.0))
             for m in _floats(eval_cfg.stress_age_means)
             for f in _floats(eval_cfg.stress_fills)]
 
@@ -322,9 +323,15 @@ def _run_all(policies, depot_config, reward_config, n_episodes):
 
 
 def _describe_yard(d):
+    length = (f"{d.n_ticks}-{d.n_ticks_max}" if d.n_ticks_max > d.n_ticks else f"{d.n_ticks}")
+    hi = d.demand_target_fill_max
+    target = ""
+    if d.demand_target_fill > 0:
+        span = f"-{hi:.0%}" if hi > d.demand_target_fill else ""
+        target = f", demand reverts to fill {d.demand_target_fill:.0%}{span}"
     return (f"{d.n_blocks} blocks ({d.block_rows}x{d.n_blocks // d.block_rows}) x "
             f"{d.n_bays} bays x {d.n_rows} rows x {d.n_tiers} tiers, "
-            f"{d.n_ticks} ticks/episode")
+            f"{length} ticks/episode{target}")
 
 
 def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
@@ -343,9 +350,11 @@ def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
 
 def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_policies, model_name):
     n = args.episodes or eval_cfg.stress_n_episodes
-    scenarios = stress_scenarios(eval_cfg)
+    # A run trained with mean-reverting demand keeps each scenario's yard at its fill level.
+    scenarios = stress_scenarios(eval_cfg, depot_reverts=depot_config.demand_target_fill > 0)
     fixed = dataclasses.replace(depot_config, warmstart_max=0.0, warmstart_aged=0.0,
-                                demand_jitter=0, warmstart_inverted_max=0.0)
+                                demand_jitter=0, warmstart_inverted_max=0.0, n_ticks_max=0,
+                                demand_target_fill_max=0.0)
     print("=" * 78)
     print(f"STRESS TEST — {len(scenarios)} scenarios x "
           f"{n} episodes (same demand for every policy within a scenario)")

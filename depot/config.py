@@ -140,11 +140,12 @@ class TrainConfig:
 
 def resolve_age_scale(depot, train_cfg):
     """train_cfg with slot_age_scale filled in: kept if set, else log(1 + oldest training age),
-    the oldest age being warmstart_age_max plus one episode of ageing."""
+    the oldest age being warmstart_age_max plus the longest episode's ageing."""
     if train_cfg.slot_age_scale > 0:
         return train_cfg
+    longest = max(depot.n_ticks, depot.n_ticks_max)
     return replace(train_cfg,
-                   slot_age_scale=float(math.log1p(depot.warmstart_age_max + depot.n_ticks)))
+                   slot_age_scale=float(math.log1p(depot.warmstart_age_max + longest)))
 
 
 def resolve_config(args=None, ini_path=None):

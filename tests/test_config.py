@@ -19,3 +19,9 @@ def test_age_scale_manual_value_is_kept():
 def test_config_ini_train_section_loads():
     cfg = load_dataclass(TrainConfig, read_ini(), "train")
     assert cfg.checkpoint_freq > 0 and cfg.slot_age_scale >= 0
+
+
+def test_age_scale_uses_the_longest_episode():
+    depot = DepotConfig(warmstart_age_max=365, n_ticks=60, n_ticks_max=120)
+    cfg = resolve_age_scale(depot, TrainConfig(slot_age_scale=0.0))
+    assert math.isclose(cfg.slot_age_scale, math.log1p(365 + 120))

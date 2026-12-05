@@ -17,6 +17,9 @@ class DepotConfig:
     n_rows:   int = 4
     n_tiers:  int = 6
     n_ticks:  int = 30   # episode length in ticks (1 tick = 1 day)
+    # n_ticks_max > n_ticks -> each episode's length is drawn uniformly in [n_ticks, n_ticks_max]
+    # (a window into a continuing yard: the episode end is a cut-off, see step). Else fixed.
+    n_ticks_max: int = 0
     max_in:   int = 5    # inbound containers per tick, drawn uniformly from 0..max_in
     max_out:  int = 5    # outbound orders per tick, drawn uniformly from 0..max_out
     # Fraction of yard capacity (0.0–1.0) to pre-fill at reset, spread flat across stacks.
@@ -32,6 +35,14 @@ class DepotConfig:
     # Each episode shifts max_in and max_out independently by U{-j..j} (min 1), so the
     # agent sees inbound-heavy and outbound-heavy periods.
     demand_jitter: int = 0
+    # Mean-reverting demand (a continuing yard hovers around a typical occupancy instead of
+    # drifting to full or empty): each episode draws a target fill in
+    # [demand_target_fill, demand_target_fill_max] (fixed if max <= min); every tick the inbound
+    # cap is scaled by 1 + demand_pull * (target - fill) and the outbound cap by
+    # 1 - demand_pull * (target - fill), clipped to [0, 2]. demand_target_fill 0 = off.
+    demand_target_fill: float = 0.0
+    demand_target_fill_max: float = 0.0
+    demand_pull: float = 2.0
     # Warmstart ages in non-"aged" episodes: long-tailed (exponential with this mean, capped at
     # warmstart_age_max) and sorted per stack oldest at the bottom, as stacks build up over time.
     # 0 = all ages 0.
@@ -103,8 +114,11 @@ class DepotEnv(gym.Env):
         # Internal env state (initialised properly in reset)
         self.grid = None
         self.mode = 0
-        # Day counter: ends the episode at n_ticks and bounds quiet-day skipping; not observed.
+        # Day counter: ends the episode at ep_n_ticks and bounds quiet-day skipping; not observed.
         self.tick = 0
+        # Per-episode conditions (redrawn in reset by _draw_episode_conditions).
+        self.ep_n_ticks = c.n_ticks
+        self.ep_target_fill = 0.0
         self.n_in_remaining  = 0
         self.n_out_remaining = 0
         self.crane_pos = np.array([0, 0, 0], dtype=np.int32)
@@ -231,7 +245,7 @@ class DepotEnv(gym.Env):
         self._warmstart_yard()  # optionally pre-fill the yard (episode warmstart)
 
         # Draw the first actionable tick's demand, skipping ticks with nothing to do
-        while self.tick < self.config.n_ticks:
+        while self.tick < self.ep_n_ticks:
             self._draw_new_tick_demand()
             if self._resolve_mode():
                 break
@@ -260,6 +274,12 @@ class DepotEnv(gym.Env):
         self.ep_inverted = 0.0
         if c.warmstart_inverted_max > 0:
             self.ep_inverted = float(rng.uniform(0.0, c.warmstart_inverted_max))
+        self.ep_n_ticks = c.n_ticks
+        if c.n_ticks_max > c.n_ticks:
+            self.ep_n_ticks = int(rng.integers(c.n_ticks, c.n_ticks_max + 1))
+        self.ep_target_fill = float(c.demand_target_fill)
+        if c.demand_target_fill > 0 and c.demand_target_fill_max > c.demand_target_fill:
+            self.ep_target_fill = float(rng.uniform(c.demand_target_fill, c.demand_target_fill_max))
 
     def _warmstart_yard(self):
         """Pre-fill the yard flat to this episode's warmstart fraction (0.0–1.0).
@@ -341,7 +361,7 @@ class DepotEnv(gym.Env):
         # The episode length is a training cut-off, not the end of the depot: truncated (not
         # terminated) lets PPO bootstrap the value of the final state instead of treating it as 0.
         terminated = False
-        truncated = self.tick >= self.config.n_ticks
+        truncated = self.tick >= self.ep_n_ticks
 
         info = {"reward_breakdown": breakdown}
 
@@ -422,9 +442,16 @@ class DepotEnv(gym.Env):
         return self._yard_occupancy() >= self.grid.size
 
     def _draw_new_tick_demand(self):
-        """Sample inbound/outbound counts for a new tick."""
-        self.n_in_remaining  = int(self.np_random.integers(0, self.ep_max_in + 1))
-        self.n_out_remaining = int(self.np_random.integers(0, self.ep_max_out + 1))
+        """Sample inbound/outbound counts for a new tick: uniform in [0, cap], the caps leaning
+        towards the episode's target fill when mean-reverting demand is on."""
+        cap_in, cap_out = self.ep_max_in, self.ep_max_out
+        if self.ep_target_fill > 0:
+            fill = self._yard_occupancy() / self.grid.size
+            lean = self.config.demand_pull * (self.ep_target_fill - fill)
+            cap_in = int(round(cap_in * float(np.clip(1 + lean, 0.0, 2.0))))
+            cap_out = int(round(cap_out * float(np.clip(1 - lean, 0.0, 2.0))))
+        self.n_in_remaining  = int(self.np_random.integers(0, cap_in + 1))
+        self.n_out_remaining = int(self.np_random.integers(0, cap_out + 1))
 
     def _resolve_mode(self) -> bool:
         """
@@ -507,7 +534,7 @@ class DepotEnv(gym.Env):
         """End the current tick, then skip ticks with nothing actionable (empty draws, or
         demand the yard can't serve) until one has demand or the episode ends."""
         self._end_tick()
-        while self.tick < self.config.n_ticks:
+        while self.tick < self.ep_n_ticks:
             self._draw_new_tick_demand()
             if self._resolve_mode():
                 return
