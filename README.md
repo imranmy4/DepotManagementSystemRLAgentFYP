@@ -75,8 +75,8 @@ Results will be added here for the final model. Until then, run the benchmark yo
 **Known limitations:** the cost priorities (how many days of age are worth one reshuffle or one
 block of crane travel) are being re-checked with a domain expert and may change the reward. The
 currently deployed model was trained with 30-day episodes that ended as a hard stop; the code now
-treats the episode end as a time limit, with 60–120-day episodes and demand that keeps the yard
-near a typical occupancy. The retrained model is pending.
+treats the episode end as a time limit (30-day episodes; a continuous 365-day evaluation checks
+that the agent holds up over a year). The retrained model is pending.
 
 ---
 
