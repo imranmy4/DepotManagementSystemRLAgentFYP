@@ -105,6 +105,13 @@ def test_overdue_containers_charged_per_tick():
     assert env.reward_calc.tick_penalty() == -2.0
 
 
+def test_overdue_charge_scales_with_lateness():
+    env = fresh_env(RewardConfig(w_mean_idle=0.0, max_age=90, w_overdue=2.0, overdue_scale=30))
+    env.grid[:] = -1
+    env.grid[0, 0, 0, :3] = [120, 95, 10]       # 30 and 5 days late, one not overdue
+    assert np.isclose(env.reward_calc.tick_penalty(), -2.0 * (1 + 30 / 30 + 1 + 5 / 30))
+
+
 def test_every_skipped_tick_is_penalised():
     """A step that ends several ticks pays the idle penalty of each, as containers age."""
     env = fresh_env(RewardConfig(w_mean_idle=1.0), n_ticks=30)

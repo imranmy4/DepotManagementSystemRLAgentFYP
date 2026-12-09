@@ -44,6 +44,9 @@ class RewardConfig:
     # overdue days outweigh a reshuffle and overdue containers are worth digging out.
     max_age:             float = 150.0
     w_overdue:           float = 1.0
+    # Lateness scaling of the overdue charge: a box overdue_scale days past the deadline costs one
+    # more w_overdue per tick, so the latest box is the most urgent. 0 = flat charge per box.
+    overdue_scale:       float = 0.0
     # Late bonus on release: 0 below late_onset_frac x max_age, rising linearly to w_late at
     # max_age (and staying there), so an old box outranks travel and then a reshuffle before it
     # is overdue. Relative to max_age, so it scales with the deadline. 0 = off (old snapshots).
@@ -124,12 +127,15 @@ class RewardCalculator:
     # ─── Per tick ────────────────────────────────────────────────────
 
     def tick_penalty(self) -> float:
-        """Penalty for one tick: mean log(1 + dwell) of the yard plus one charge per container
-        past the release deadline."""
+        """Penalty for one tick: mean log(1 + dwell) of the yard plus a charge per container
+        past the release deadline (flat, or rising with lateness when overdue_scale > 0)."""
         occupied = self.env.grid[self.env.grid >= 0]
         if len(occupied) == 0:
             return 0.0
-        overdue = int((occupied > self.config.max_age).sum())
+        late = occupied[occupied > self.config.max_age] - self.config.max_age
+        overdue = float(len(late))
+        if self.config.overdue_scale > 0:
+            overdue += float(late.sum()) / self.config.overdue_scale
         return -(self.config.w_mean_idle * float(np.log1p(occupied).mean())
                  + self.config.w_overdue * overdue)
 
