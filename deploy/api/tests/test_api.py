@@ -237,3 +237,4 @@ def test_yard_view(stacked, yard):
     assert {c["container_no"] for c in y["containers"]} == {A, B, C}
     assert all(c["dwell_ticks"] >= 3 for c in y["containers"])
     assert y["crane"]["tier"] == 0 and y["queued"] == 1 and y["in_progress"] is None
+    assert y["max_age"] == StubPolicy.reward_config.max_age

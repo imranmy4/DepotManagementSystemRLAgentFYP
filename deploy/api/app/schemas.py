@@ -110,6 +110,7 @@ class YardContainerOut(BaseModel):
 class YardOut(BaseModel):
     now: datetime
     tick_seconds: int
+    max_age: float              # deployed model's dwell deadline in ticks: the UI's age bands follow it
     blocks: list[BlockOut]
     crane: Position             # tier is always 0: the crane is over a stack
     containers: list[YardContainerOut]

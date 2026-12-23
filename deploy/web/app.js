@@ -2,7 +2,8 @@
  *  reasons, and sends move confirmations, overrides, rejections, aborts and outside-move
  *  corrections. Orders are created by the
  *  gate / control-tower system through the API, not here. */
-import { YardView, AGE_BANDS, NEXT_COLOR, PICK_COLOR, TARGET_COLOR, blockName } from './yard3d.js';
+import { YardView, AGE_BANDS, NEXT_COLOR, PICK_COLOR, TARGET_COLOR, blockName, setDeadline }
+  from './yard3d.js';
 
 const POLL_MS = 2000;
 const $ = id => document.getElementById(id);
@@ -77,11 +78,14 @@ function renderBlockButtons(blocks) {
   };
 }
 
-$('legend').innerHTML = AGE_BANDS.map(b =>
-  `<div><span class="swatch" style="background:${b.color}"></span>${b.label}</div>`).join('')
-  + `<div><span class="swatch" style="background:${NEXT_COLOR}"></span>next move</div>`
-  + `<div><span class="swatch" style="background:${TARGET_COLOR}"></span>destination</div>`
-  + `<div><span class="swatch" style="background:${PICK_COLOR}"></span>your choice</div>`;
+/** Legend: the age bands (set from the model's deadline on the first /yard) and move colours. */
+function renderLegend() {
+  $('legend').innerHTML = AGE_BANDS.map(b =>
+    `<div><span class="swatch" style="background:${b.color}"></span>${b.label}</div>`).join('')
+    + `<div><span class="swatch" style="background:${NEXT_COLOR}"></span>next move</div>`
+    + `<div><span class="swatch" style="background:${TARGET_COLOR}"></span>destination</div>`
+    + `<div><span class="swatch" style="background:${PICK_COLOR}"></span>your choice</div>`;
+}
 
 function renderStats(yard) {
   const capacity = yard.blocks.reduce((s, b) => s + b.num_bays * b.num_rows * b.num_tiers, 0);
@@ -389,6 +393,7 @@ async function refresh() {
     const [yard, order, orders] = await Promise.all([
       api('/yard'), api('/orders/current'), api('/orders?limit=15')]);
     lastYard = yard;
+    if (setDeadline(yard.max_age)) renderLegend();
     renderStats(yard);
     renderBlockButtons(yard.blocks);
     renderCurrent(order, yard.queued);
