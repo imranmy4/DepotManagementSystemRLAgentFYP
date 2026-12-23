@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from depot.reward import RewardConfig, RewardCalculator
 from depot.reshuffle import RESHUFFLERS
-from depot.shape import centre_depth, profile_caps
+from depot.shape import centre_depth, profile_caps, pyramid_targets
 
 @dataclass
 class DepotConfig:
@@ -57,7 +57,8 @@ class DepotConfig:
     warmstart_inverted_max: float = 0.0
     # Stack-shape preference (pyramid > flat > outer-ring-heavy > towers): a stack's height cap is
     # n_tiers in the block's innermost ring and drops this many tiers per ring towards the edge
-    # (depot.shape.profile_caps). 0 = no cap.
+    # (depot.shape.profile_caps). The same step shapes the pyramid target of reward w_shape
+    # (depot.shape.pyramid_targets). 0 = no cap, flat target.
     profile_step: int = 1
     # Where blocking containers are moved on a retrieval: "minmax" (Caserta et al. 2009, the
     # original) or "ranked" (MinMax extended with distance and stack shape; depot.reshuffle).
@@ -81,6 +82,10 @@ class DepotEnv(gym.Env):
         # closeness to the block centre (0 edge .. 1 innermost ring).
         self.stack_caps = profile_caps(self.Ba, self.R, self.H, c.profile_step)
         self.centre_depth = centre_depth(self.Ba, self.R)
+        # Pyramid target heights per box count of a block, and their unavoidable deviation
+        # (reward w_shape and the shape metrics).
+        self.shape_targets, self.shape_floor = pyramid_targets(self.Ba, self.R, self.H,
+                                                               c.profile_step)
 
         # Action space sizes
         self.n_inbound  = self.B * self.Ba * self.R

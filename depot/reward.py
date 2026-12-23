@@ -1,6 +1,7 @@
-"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell and late (bonuses),
-travel and reshuffle on outbound; mean idle and overdue per tick. Retrieval is priced only by the
-ranked operational terms; stack shape is a placement concern.
+"""Reward terms of the depot env: burial, cliff (towers) and centre bonus on inbound; dwell and late (bonuses),
+travel and reshuffle on outbound; mean idle, overdue and pyramid shape per tick. Retrieval is
+priced by the ranked operational terms and, through the per-tick shape term, by the shape a
+release leaves behind.
 
 Weights follow the collaborator's ranking reshuffle > crane travel > dwell time for normal boxes:
 the full range of each less important term fits under one unit of the next (current 6-block yard:
@@ -13,6 +14,8 @@ deadline, and past it the per-tick overdue charge takes over.
 from dataclasses import dataclass
 
 import numpy as np
+
+from depot.shape import shape_deviation
 
 
 @dataclass
@@ -37,6 +40,13 @@ class RewardConfig:
     # stacks pay the same for the same steepness.
     w_cliff:             float = 15.0
     cliff_tol:           int   = 1
+    # Pyramid shape (per tick): tiers by which the stacks miss the pyramid target for each
+    # block's box count (depot.shape.pyramid_targets, ring step = DepotConfig.profile_step),
+    # summed over the yard. Counts placements, releases and relocations alike. 0 = off.
+    w_shape:             float = 0.0
+    # Centre bonus (inbound): w_center x closeness of the placed stack to the block centre
+    # (depot.shape.centre_depth: 0 on the edge, 1 in the innermost ring). 0 = off.
+    w_center:            float = 0.0
 
     # Per tick: mean log(1 + age) of the containers in the yard.
     w_mean_idle:         float = 0.2
@@ -57,7 +67,7 @@ class RewardConfig:
 # Fields of earlier reward versions, still present in old run snapshots; ignored when loading.
 LEGACY_REWARD_FIELDS = frozenset({
     "w_action_bonus", "w_height", "w_travel_compensate", "threshold_divisor", "w_profile",
-    "profile_step", "w_center", "w_max_idle", "w_episode_bonus", "w_full_drop",
+    "profile_step", "w_max_idle", "w_episode_bonus", "w_full_drop",
 })
 
 
@@ -96,6 +106,10 @@ class RewardCalculator:
                 n_nb += 1
         return -self.config.w_cliff * excess / n_nb if n_nb else 0.0
 
+    def center_bonus(self, ba: int, r: int) -> float:
+        """Bonus for placing on stack (ba, r): w_center x its closeness to the block centre."""
+        return self.config.w_center * float(self.env.centre_depth[ba, r])
+
     # ─── Outbound ────────────────────────────────────────────────────
 
     def dwell_reward(self, dwell: float) -> float:
@@ -126,9 +140,18 @@ class RewardCalculator:
 
     # ─── Per tick ────────────────────────────────────────────────────
 
+    def shape_penalty(self) -> float:
+        """Penalty for the yard's distance from the pyramid shape: w_shape x tiers off target."""
+        if self.config.w_shape == 0:
+            return 0.0
+        heights = (self.env.grid >= 0).sum(axis=3)
+        dev = shape_deviation(heights, self.env.shape_targets, self.env.shape_floor)
+        return -self.config.w_shape * float(dev.sum())
+
     def tick_penalty(self) -> float:
         """Penalty for one tick: mean log(1 + dwell) of the yard plus a charge per container
-        past the release deadline (flat, or rising with lateness when overdue_scale > 0)."""
+        past the release deadline (flat, or rising with lateness when overdue_scale > 0), plus
+        the pyramid shape penalty."""
         occupied = self.env.grid[self.env.grid >= 0]
         if len(occupied) == 0:
             return 0.0
@@ -136,8 +159,8 @@ class RewardCalculator:
         overdue = float(len(late))
         if self.config.overdue_scale > 0:
             overdue += float(late.sum()) / self.config.overdue_scale
-        return -(self.config.w_mean_idle * float(np.log1p(occupied).mean())
-                 + self.config.w_overdue * overdue)
+        return self.shape_penalty() - (self.config.w_mean_idle * float(np.log1p(occupied).mean())
+                                       + self.config.w_overdue * overdue)
 
     # ─── Per step ────────────────────────────────────────────────────
 
@@ -145,6 +168,7 @@ class RewardCalculator:
         breakdown = {
             "burial": self.burial_penalty(bl, ba, r),
             "cliff":  self.cliff_penalty(bl, ba, r),
+            "center": self.center_bonus(ba, r),
         }
         return sum(breakdown.values()), breakdown
 

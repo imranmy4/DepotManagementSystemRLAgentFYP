@@ -112,6 +112,31 @@ def test_overdue_charge_scales_with_lateness():
     assert np.isclose(env.reward_calc.tick_penalty(), -2.0 * (1 + 30 / 30 + 1 + 5 / 30))
 
 
+def test_shape_penalty_charges_tiers_off_the_pyramid():
+    env = fresh_env(RewardConfig(w_mean_idle=0.0, w_overdue=0.0, w_shape=0.5))
+    env.grid[:] = -1
+    env.grid[0, :, :, :3] = 1
+    env.grid[0, 1:3, 1:3, 3] = 1                                # 52 boxes, exact pyramid
+    assert np.isclose(env.reward_calc.tick_penalty(), 0.0)
+    env.grid[0, 1:3, 1:3, 3] = -1
+    env.grid[0, 0, :, 3] = 1                                    # same count, extra row on an edge
+    assert np.isclose(env.reward_calc.tick_penalty(), -0.5 * 8)
+
+
+def test_shape_penalty_off_by_default():
+    env = fresh_env()
+    assert env.reward_calc.config.w_shape == 0 and env.reward_calc.shape_penalty() == 0.0
+
+
+def test_center_bonus_on_inner_ring_only():
+    env = fresh_env(RewardConfig(w_center=1.5))
+    env.grid[:] = -1
+    _, centre = env.reward_calc.compute_inbound_step(0, 1, 1)
+    _, edge = env.reward_calc.compute_inbound_step(0, 0, 2)
+    assert centre["center"] == 1.5 and edge["center"] == 0.0
+    assert fresh_env().reward_calc.center_bonus(1, 1) == 0.0      # off by default
+
+
 def test_every_skipped_tick_is_penalised():
     """A step that ends several ticks pays the idle penalty of each, as containers age."""
     env = fresh_env(RewardConfig(w_mean_idle=1.0), n_ticks=30)

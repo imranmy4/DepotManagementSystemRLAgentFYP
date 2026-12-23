@@ -15,6 +15,8 @@ tradeoff, which is the part the RL agent is meant to learn.
 """
 import numpy as np
 
+from depot.shape import shape_deviation
+
 
 def _pick_best(valid, keys, rng, maximize):
     """Pick the valid action with the best key; break ties uniformly at random."""
@@ -70,8 +72,9 @@ def planner_action(env, rng):
       ones.
     Inbound: obey the same safety rules the agent is rewarded for — never create a cliff
       (> cliff_tol tiers above a neighbour) or exceed the pyramid cap. Among safe stacks,
-      keep fresh containers together (youngest oldest-container first), then the lowest
-      stack, then prefer the block centre. If no stack is safe, take the least-bad one.
+      keep fresh containers together (youngest oldest-container first), then (reward w_shape on)
+      the stack that brings the block closest to its pyramid target, then the lowest stack, then
+      prefer the block centre. If no stack is safe, take the least-bad one.
     """
     valid = np.flatnonzero(env.action_masks())
     decoded = [env.decode_action(a) for a in valid]
@@ -113,6 +116,7 @@ def planner_action(env, rng):
     caps = env.stack_caps                  # pyramid: cap drops per ring (DepotConfig.profile_step)
     center_depth = env.centre_depth
     stack_max = env.grid.max(axis=3)                              # -1 for empty stacks
+    shaped = env.reward_calc.config.w_shape > 0
     keys = []
     for _, bl, ba, r in decoded:
         new_h = int(heights[bl, ba, r]) + 1
@@ -121,7 +125,15 @@ def planner_action(env, rng):
             if 0 <= nba < env.Ba and 0 <= nr < env.R:
                 excess += max(0, new_h - int(heights[bl, nba, nr]) - tol)
         unsafe = excess + max(0, new_h - int(caps[ba, r]))
-        keys.append((unsafe, int(stack_max[bl, ba, r]), new_h, -float(center_depth[ba, r])))
+        # With the pyramid reward on: the placement that leaves the block closest to the target.
+        shape = 0.0
+        if shaped:
+            block = heights[bl:bl + 1].copy()
+            before = shape_deviation(block, env.shape_targets, env.shape_floor)[0]
+            block[0, ba, r] += 1
+            shape = round(shape_deviation(block, env.shape_targets, env.shape_floor)[0] - before, 6)
+        keys.append((unsafe, int(stack_max[bl, ba, r]), shape, new_h, -float(center_depth[ba, r])))
     best = min(keys)
     tied = valid[[k == best for k in keys]]
     return int(rng.choice(tied))
+
