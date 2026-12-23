@@ -9,11 +9,14 @@ separate output weights per slot as in a flat MLP.
 Works on the raw (unnormalised) observation of DepotEnv; the yard dimensions come from
 policy_kwargs (`yard=(B, Ba, R, H)`, `max_dist`). With `max_age` (the release deadline in days)
 each slot and stack also gets an overdue flag and its distance to the deadline: on the log-age
-scale alone, 150 vs 160 days differ by only ~0.01 in the input.
+scale alone, 150 vs 160 days differ by only ~0.01 in the input. With `position` each stack also
+gets its closeness to the block centre, so the shared scorer can tell centre from edge stacks.
 """
 import torch as th
 from torch import nn
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
+
+from depot.shape import centre_depth
 
 def _mlp(n_in, hidden, n_out):
     """Two hidden ReLU layers of width `hidden`, then a linear output of size `n_out`."""
@@ -31,14 +34,15 @@ class SlotNetwork(nn.Module):
     N_GLOBAL = 8
 
     def __init__(self, yard, max_dist, hidden=64, context=64, value_hidden=256, max_age=None,
-                 age_scale=6.0):
+                 age_scale=6.0, position=False):
         super().__init__()
         self.B, self.Ba, self.R, self.H = yard
         self.max_dist = float(max_dist)
         self.age_scale = float(age_scale)
         self.max_age = None if max_age is None else float(max_age)
         deadline = 2 if self.max_age else 0
-        self.N_STACK = 10 + deadline        # per-stack features
+        self.position = bool(position)
+        self.N_STACK = 10 + deadline + int(self.position)   # per-stack features
         self.N_SLOT = 4 + deadline          # per-slot features (added to the stack's)
         self.n_cells = self.B * self.Ba * self.R * self.H
         self.n_stacks = self.B * self.Ba * self.R
@@ -47,6 +51,9 @@ class SlotNetwork(nn.Module):
         self.retrieve_score = _mlp(self.N_STACK + self.N_SLOT + context, hidden, 1)
         self.value_net = nn.Sequential(nn.Linear(context + 2 * self.N_STACK, value_hidden), nn.ReLU(),
                                        nn.Linear(value_hidden, value_hidden), nn.ReLU())
+        # (Ba, R) closeness to the block centre, the same in every block (0 edge .. 1 inner ring).
+        self.register_buffer("centre", th.as_tensor(centre_depth(self.Ba, self.R),
+                                                    dtype=th.float32), persistent=False)
         self.latent_dim_pi = self.n_stacks + self.n_cells
         self.latent_dim_vf = value_hidden
 
@@ -94,6 +101,7 @@ class SlotNetwork(nn.Module):
             self._age(block_max).view(n, B, 1, 1).expand(n, B, Ba, R),
             h - nb_mean,
             *self._deadline(smax, height > 0),
+            *([self.centre.expand(n, B, Ba, R)] if self.position else []),
         ], dim=-1)                                                       # (n, B, Ba, R, N_STACK)
 
         tier = th.arange(H, device=obs.device, dtype=obs.dtype).view(1, 1, 1, 1, H)
@@ -144,18 +152,21 @@ class SlotPolicy(MaskableActorCriticPolicy):
     """MaskablePPO policy whose logits are the SlotNetwork scores."""
 
     def __init__(self, *args, yard=None, max_dist=None, slot_hidden=64, max_age=None,
-                 slot_context=64, slot_value_hidden=256, slot_age_scale=6.0, **kwargs):
+                 slot_context=64, slot_value_hidden=256, slot_age_scale=6.0, slot_position=False,
+                 **kwargs):
         self.yard, self.max_dist, self.slot_hidden = tuple(yard), max_dist, slot_hidden
         self.max_age = max_age
         self.slot_context, self.slot_value_hidden = slot_context, slot_value_hidden
         self.slot_age_scale = slot_age_scale
+        self.slot_position = slot_position
         super().__init__(*args, **kwargs)
 
     def _build_mlp_extractor(self) -> None:
         self.mlp_extractor = SlotNetwork(self.yard, self.max_dist, hidden=self.slot_hidden,
                                          context=self.slot_context,
                                          value_hidden=self.slot_value_hidden,
-                                         max_age=self.max_age, age_scale=self.slot_age_scale)
+                                         max_age=self.max_age, age_scale=self.slot_age_scale,
+                                         position=self.slot_position)
 
     def _build(self, lr_schedule) -> None:
         super()._build(lr_schedule)
@@ -172,5 +183,6 @@ class SlotPolicy(MaskableActorCriticPolicy):
         data = super()._get_constructor_parameters()
         data.update(yard=self.yard, max_dist=self.max_dist, slot_hidden=self.slot_hidden,
                     max_age=self.max_age, slot_context=self.slot_context,
-                    slot_value_hidden=self.slot_value_hidden, slot_age_scale=self.slot_age_scale)
+                    slot_value_hidden=self.slot_value_hidden, slot_age_scale=self.slot_age_scale,
+                    slot_position=self.slot_position)
         return data

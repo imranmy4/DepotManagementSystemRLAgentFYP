@@ -84,3 +84,15 @@ def test_deadline_features_mark_overdue_slots():
     assert slot[0, 0, 0, 0, 2, 4] == 0.0 and slot[0, 0, 0, 0, 2, 5] == 0.0   # empty slot
     assert stack[0, 0, 0, 0, 10] == 1.0                                       # oldest is overdue
     assert net.forward_actor(th.as_tensor(env._get_obs()).unsqueeze(0)).shape == (1, env.n_actions)
+
+
+def test_position_feature_tells_centre_from_edge():
+    env = DepotEnv(CFG)
+    env.reset(seed=1)
+    yard = (CFG.n_blocks, CFG.n_bays, CFG.n_rows, CFG.n_tiers)
+    obs = th.as_tensor(env._get_obs()).unsqueeze(0)
+    stack, _, _, _ = SlotNetwork(yard, max_dist=9, position=True)._features(obs)
+    plain, _, _, _ = SlotNetwork(yard, max_dist=9)._features(obs)
+    assert stack.shape[-1] == plain.shape[-1] + 1                 # off by default (old models)
+    assert stack[0, 2, 1, 1, -1] == 1.0 and stack[0, 2, 0, 1, -1] == 0.0   # inner vs edge stack
+    assert th.equal(stack[..., :-1], plain)

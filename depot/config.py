@@ -126,6 +126,10 @@ class TrainConfig:
     slot_hidden: int = 64          # hidden width of the per-stack / per-slot scorers
     slot_context: int = 64         # size of the yard-summary context vector
     slot_value_hidden: int = 256   # hidden width of the critic (two layers)
+    # Give each stack its position in the block (closeness to the centre, depot.shape.centre_depth)
+    # as an input, so the policy can tell centre from edge stacks (pyramid shape). False = the
+    # inputs of earlier models.
+    slot_position: bool = False
     # Ages enter the network as log(1 + age) / scale. 0 = derive it from the training age range,
     # log(1 + warmstart_age_max + n_ticks), when the run starts (resolve_age_scale).
     slot_age_scale: float = 0.0
