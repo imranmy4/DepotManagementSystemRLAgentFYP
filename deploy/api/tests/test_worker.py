@@ -53,6 +53,7 @@ def test_plans_one_order_at_a_time(committed, r):
     assert status(committed, second) == OrderStatus.IN_PROGRESS
     with committed() as s:
         assert s.get(Order, second).decided_by == MODEL
+        assert s.get(Order, second).explanation["candidates"][0]["chosen"] is True
     assert r.llen(q.PROCESSING) == 0
 
 

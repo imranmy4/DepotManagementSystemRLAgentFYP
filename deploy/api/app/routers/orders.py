@@ -1,4 +1,4 @@
-"""Order endpoints: gate-in / gate-out requests, order status and rejection."""
+"""Order endpoints: gate-in / gate-out requests, order status, rejection, abort and override."""
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -8,7 +8,7 @@ from app.db import operations
 from app.db.models import Order, OrderStatus
 from app.deps import get_redis, get_session, get_yard_config
 from app.schemas import (
-    CorrectionIn, InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, OverrideIn,
+    AbortIn, CorrectionIn, InboundOrderIn, MoveOut, OrderDetailOut, OrderOut, OutboundOrderIn, OverrideIn,
     Position, RejectIn,
 )
 
@@ -28,7 +28,8 @@ def order_detail(session: Session, order: Order) -> OrderDetailOut:
                      crane_travel=m.crane_travel, done_at=m.done_at)
              for m in operations.order_moves(session, order.order_id)]
     return OrderDetailOut(**OrderOut.model_validate(order).model_dump(),
-                          model_pos=_pos(slots.get(order.model_slot_id)), moves=moves)
+                          model_pos=_pos(slots.get(order.model_slot_id)),
+                          explanation=order.explanation, moves=moves)
 
 
 @router.post("/inbound", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
@@ -90,6 +91,16 @@ def reject(order_id: int, body: RejectIn, session: Session = Depends(get_session
     """Cancel an order before any of its moves is confirmed. A queued id left in Redis is
     skipped by the worker, which checks the order status."""
     order = operations.reject_order(session, order_id, body.reason)
+    session.commit()
+    return order
+
+
+@router.post("/{order_id}/abort", response_model=OrderOut)
+def abort(order_id: int, body: AbortIn, session: Session = Depends(get_session)):
+    """Stop the order in progress after some of its moves were confirmed: the confirmed moves
+    stay, the rest are dropped and the crane is free for the next order. Before any move is
+    confirmed, reject the order instead."""
+    order = operations.abort_order(session, order_id, body.reason)
     session.commit()
     return order
 

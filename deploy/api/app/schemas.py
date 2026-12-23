@@ -18,6 +18,10 @@ class RejectIn(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
+class AbortIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+
+
 class StackIn(BaseModel):
     block: int
     bay: int
@@ -48,7 +52,7 @@ class OrderOut(BaseModel):
     container_no: str | None
     truck_no: str | None
     decided_by: str | None
-    reject_reason: str | None
+    reject_reason: str | None           # why it was rejected or aborted
     model_container_no: str | None      # container the model chose to release (outbound)
     override_reason: str | None
     overridden_at: datetime | None
@@ -79,6 +83,9 @@ class MoveOut(BaseModel):
 
 class OrderDetailOut(OrderOut):
     model_pos: Position | None          # slot the model chose (store target / released container)
+    # The model's top candidates and an age-range note, recorded when it planned the order
+    # (adapter.explain); null for orders planned before it existed or not planned by the model.
+    explanation: dict | None
     moves: list[MoveOut]
 
 

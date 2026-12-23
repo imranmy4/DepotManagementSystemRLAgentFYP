@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, MetaData,
+    JSON, BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, MetaData,
     SmallInteger, String, UniqueConstraint, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -42,6 +42,7 @@ class OrderStatus(str, enum.Enum):
     IN_PROGRESS = "in_progress"
     DONE = "done"
     REJECTED = "rejected"
+    ABORTED = "aborted"     # stopped after some moves were confirmed; the rest were dropped
 
 
 class MoveType(str, enum.Enum):
@@ -146,11 +147,16 @@ class Order(Base):
     truck_no: Mapped[str | None] = mapped_column(String(20))
     # Policy that processed the order, e.g. "run_20261101-041443/best_model".
     decided_by: Mapped[str | None] = mapped_column(String(200))
+    # Why the order was rejected or aborted.
     reject_reason: Mapped[str | None] = mapped_column(String(200))
     # What the model proposed (store slot / slot of the container to release), kept when the
     # operator overrides or rejects the plan.
     model_slot_id: Mapped[int | None] = mapped_column(ForeignKey("slot.slot_id"))
     model_container_no: Mapped[str | None] = mapped_column(ForeignKey("container.container_no"))
+    # Why the model chose what it did, recorded when it planned the order: its top candidates
+    # (probability, age, crane travel, containers on top) and a note when containers are older
+    # than the model was trained on. See adapter.explain.
+    explanation: Mapped[dict | None] = mapped_column(JSON)
     override_reason: Mapped[str | None] = mapped_column(String(200))
     overridden_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # Why a correction was recorded (e.g. "weekend housekeeping").
@@ -164,6 +170,8 @@ class Order(Base):
                         name="done_is_complete"),
         CheckConstraint("status <> 'rejected' OR reject_reason IS NOT NULL",
                         name="rejected_has_reason"),
+        CheckConstraint("status <> 'aborted' OR reject_reason IS NOT NULL",
+                        name="aborted_has_reason"),
         CheckConstraint("(override_reason IS NULL) = (overridden_at IS NULL)",
                         name="override_has_reason"),
         CheckConstraint("type <> 'correction' OR note IS NOT NULL", name="correction_has_note"),

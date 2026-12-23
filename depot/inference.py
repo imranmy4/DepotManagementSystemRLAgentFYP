@@ -4,11 +4,13 @@
     policy = Policy.load(paths.DEPLOY_MODEL_DIR)   # the promoted deployment model
     env = DepotEnv(policy.depot_config, reward_config=policy.reward_config)
     action = policy.act(env)                       # masked, deterministic by default
+    top = policy.ranked(env, k=3)                  # [(action, probability)], most likely first
 """
 import os
 from dataclasses import dataclass
 
 import numpy as np
+import torch as th
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.save_util import load_from_zip_file
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
@@ -80,3 +82,16 @@ class Policy:
         action, _ = self.model.predict(nobs, action_masks=env.action_masks(),
                                        deterministic=deterministic)
         return int(np.asarray(action).reshape(-1)[0])
+
+    def ranked(self, env, k=3) -> list[tuple[int, float]]:
+        """The k valid actions the policy rates highest, as (action, probability), most likely
+        first. The first one is what act(env) picks."""
+        nobs = self.vecnorm.normalize_obs(np.asarray(env._get_obs(), dtype=np.float32))
+        mask = env.action_masks()
+        obs_t, _ = self.model.policy.obs_to_tensor(nobs)
+        with th.no_grad():
+            dist = self.model.policy.get_distribution(obs_t, action_masks=mask)
+            probs = dist.distribution.probs[0].cpu().numpy()
+        valid = np.flatnonzero(mask)
+        top = valid[np.argsort(-probs[valid], kind="stable")][:k]
+        return [(int(a), float(probs[a])) for a in top]

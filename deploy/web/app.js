@@ -1,5 +1,6 @@
-/** Crane operator UI: polls the API, draws the yard and the order in progress, and sends move
- *  confirmations, overrides, rejections and outside-move corrections. Orders are created by the
+/** Crane operator UI: polls the API, draws the yard and the order in progress with the model's
+ *  reasons, and sends move confirmations, overrides, rejections, aborts and outside-move
+ *  corrections. Orders are created by the
  *  gate / control-tower system through the API, not here. */
 import { YardView, AGE_BANDS, NEXT_COLOR, PICK_COLOR, TARGET_COLOR, blockName } from './yard3d.js';
 
@@ -97,7 +98,7 @@ function renderStats(yard) {
 // ---------------------------------------------------------------------------- current order
 
 const MOVE_TEXT = { store: 'Store', relocate: 'Relocate', retrieve: 'Release' };
-// Panel mode: null, 'reject' or 'override'; while overriding, the operator's pick and reason.
+// Panel mode: null, 'reject', 'abort' or 'override'; while overriding, the operator's pick and reason.
 let mode = null, pick = null, reason = '';
 let currentKey = null, current = null, lastQueued = 0;
 
@@ -160,6 +161,31 @@ function overrideNote(order) {
     <span class="muted">Model proposed ${proposed}</span></div>`;
 }
 
+const arrPos = a => ({ block: a[0], bay: a[1], row: a[2], tier: a[3] });
+
+/** "Why this choice": the model's top candidates as it ranked them when it planned the order,
+ *  with what it weighs for each, and a note when boxes are older than it was trained on. */
+function whyPanel(order) {
+  const why = order.explanation;
+  if (!why) return '';
+  const outbound = order.type === 'outbound';
+  const rows = why.candidates.map((c, i) => `<tr class="${c.chosen ? 'chosen' : ''}">
+      <td>${c.chosen ? '★' : i + 1}</td>
+      <td>${posLabel(arrPos(c.pos))}</td>
+      ${outbound ? `<td>${c.age} d</td><td>${c.travel}</td><td>${c.on_top}</td>`
+                 : `<td>${c.oldest_below ?? '—'}${c.oldest_below == null ? '' : ' d'}</td>`}
+      <td>${Math.round(100 * c.probability)}%</td></tr>`).join('');
+  const head = outbound ? '<th>age</th><th>travel</th><th>on top</th>' : '<th>oldest below</th>';
+  return `<details class="why" open>
+      <summary>Why this choice</summary>
+      ${why.age_warning ? `<p class="warn">⚠ ${esc(why.age_warning)}</p>` : ''}
+      <table><tr><th></th><th>${outbound ? 'container at' : 'store at'}</th>${head}<th>model</th></tr>${rows}</table>
+      <p class="muted">The model's top candidates when it planned the order (★ = its choice). It
+        weighs reshuffles over crane travel over age, and older boxes more as they near the
+        release deadline.</p>
+    </details>`;
+}
+
 function renderCurrent(order, queued, force = false) {
   if (mode && (!order || order.order_id !== current?.order_id)) {
     mode = null; pick = null; reason = ''; syncPick();
@@ -178,7 +204,7 @@ function renderCurrent(order, queued, force = false) {
   }
   const next = order.moves.find(m => m.status !== 'done');
   const anyDone = order.moves.some(m => m.status === 'done');
-  if (anyDone && mode) { mode = null; syncPick(); }
+  if (anyDone && mode && mode !== 'abort') { mode = null; syncPick(); }
   const container = order.container_no || order.moves.at(-1)?.container_no;
   const steps = order.moves.map(m => {
     const cls = m.status === 'done' ? 'done' : m === next ? 'next' : '';
@@ -190,7 +216,12 @@ function renderCurrent(order, queued, force = false) {
       <span class="pos">${posLabel(m.from_pos)} → ${m.to_pos ? posLabel(m.to_pos) : 'truck'}${travel}</span>
     </li>`;
   }).join('');
-  const actions = anyDone ? ''
+  const actions = anyDone
+      ? (mode === 'abort'
+        ? `<form class="reject" id="abort-form"><input name="reason" required maxlength="200" placeholder="Why stop (e.g. crane fault)" autofocus>
+             <button class="danger">Stop order</button><button type="button" id="abort-cancel">Cancel</button></form>`
+        : `<div class="row-buttons"><button class="danger" id="abort-open"
+             title="Keep the moves already done, drop the rest and free the crane">Stop order here</button></div>`)
     : mode === 'reject'
       ? `<form class="reject" id="reject-form"><input name="reason" required maxlength="200" placeholder="Reason" autofocus>
            <button class="danger">Reject</button><button type="button" id="reject-cancel">Cancel</button></form>`
@@ -205,7 +236,7 @@ function renderCurrent(order, queued, force = false) {
       ${order.truck_no ? `<span class="muted">truck ${esc(order.truck_no)}</span>` : ''}
     </div>
     ${overrideNote(order)}
-    <ol class="steps">${steps}</ol>${actions}`;
+    <ol class="steps">${steps}</ol>${actions}${whyPanel(order)}`;
 }
 
 $('current').addEventListener('click', async e => {
@@ -218,7 +249,8 @@ $('current').addEventListener('click', async e => {
     } catch (err) { toast(err.message, 'bad'); }
     refresh();
   } else if (t.id === 'reject-open') setMode('reject');
-  else if (t.id === 'reject-cancel' || t.id === 'override-cancel') setMode(null);
+  else if (t.id === 'abort-open') setMode('abort');
+  else if (t.id === 'reject-cancel' || t.id === 'override-cancel' || t.id === 'abort-cancel') setMode(null);
   else if (t.id === 'override-open') setMode('override');
   else if (t.id === 'override-apply') {
     if (!reason.trim()) { toast('Give a reason for the override', 'bad'); $('override-reason').focus(); return; }
@@ -249,11 +281,12 @@ $('current').addEventListener('change', e => {
 
 $('current').addEventListener('submit', async e => {
   e.preventDefault();
-  if (e.target.id !== 'reject-form') return;
+  const action = { 'reject-form': 'reject', 'abort-form': 'abort' }[e.target.id];
+  if (!action) return;
   const why = new FormData(e.target).get('reason');
   try {
-    await api(`/orders/${current.order_id}/reject`, { method: 'POST', body: JSON.stringify({ reason: why }) });
-    toast(`Order #${current.order_id} rejected`);
+    await api(`/orders/${current.order_id}/${action}`, { method: 'POST', body: JSON.stringify({ reason: why }) });
+    toast(`Order #${current.order_id} ${action === 'reject' ? 'rejected' : 'stopped; the crane is free'}`);
   } catch (err) { toast(err.message, 'bad'); }
   setMode(null);
   refresh();
@@ -323,11 +356,13 @@ $('form-correction').addEventListener('submit', async e => {
 
 // ---------------------------------------------------------------------------- recent orders
 
-/** An "i" beside the status whose hover note says why the order was rejected or overridden. */
+/** An "i" beside the status whose hover note says why the order was rejected, stopped or overridden. */
 const TYPE_TEXT = { inbound: 'in', outbound: 'out', correction: 'moved' };
 
 function noteIcon(o) {
-  const [kind, note] = o.reject_reason ? ['rejected', `Rejected: ${o.reject_reason}`]
+  const [kind, note] = o.reject_reason
+      ? (o.status === 'aborted' ? ['rejected', `Stopped: ${o.reject_reason}`]
+                                : ['rejected', `Rejected: ${o.reject_reason}`])
     : o.override_reason ? ['overridden', `Override: ${o.override_reason}`]
     : o.note ? ['corrected', `Moved outside the system: ${o.note}`] : [];
   return note ? ` <span class="info ${kind}" data-note="${esc(note)}">i</span>` : '';
