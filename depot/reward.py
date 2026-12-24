@@ -5,7 +5,7 @@ release leaves behind.
 
 Weights follow the collaborator's ranking reshuffle > crane travel > dwell time for normal boxes:
 the full range of each less important term fits under one unit of the next (current 6-block yard:
-travel 0.3 x max distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age
+travel 0.3 x max distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 90) = 1.4 < 2.7). Age
 enters as log(1 + days), so relative age counts: doubling a box's age adds about the same bonus
 whether it is 10 or 100 days old. Old boxes overtake that ranking on purpose (user, 2026-12-06):
 from late_onset_frac x max_age the late bonus rises linearly to w_late (one reshuffle) at the
@@ -62,13 +62,6 @@ class RewardConfig:
     # is overdue. Relative to max_age, so it scales with the deadline. 0 = off (old snapshots).
     w_late:              float = 0.0
     late_onset_frac:     float = 0.6
-
-
-# Fields of earlier reward versions, still present in old run snapshots; ignored when loading.
-LEGACY_REWARD_FIELDS = frozenset({
-    "w_action_bonus", "w_height", "w_travel_compensate", "threshold_divisor", "w_profile",
-    "profile_step", "w_max_idle", "w_episode_bonus", "w_full_drop",
-})
 
 
 class RewardCalculator:

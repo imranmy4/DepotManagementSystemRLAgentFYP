@@ -13,7 +13,7 @@ python training/train.py --seed 1 --total_timesteps 5000000   # overrides
 python training/train.py --w_reshuffle 4         # any [depot] / [reward] / [train] setting
 python training/train.py --resume                # continue the latest run from its last checkpoint
                                                  # (with its own config_used.ini, not config.ini)
-python training/train.py --resume run_20261118-190755
+python training/train.py --resume <run_id>
 python training/train.py --device cpu            # without a GPU (much slower)
 ```
 
@@ -27,7 +27,7 @@ python training/train.py --device cpu            # without a GPU (much slower)
   --demand_target_fill 0.4 --demand_target_fill_max 0.85` runs a continuous-year evaluation.
 - Every 200k steps the current model plays the same 50 fixed episodes; the best one is kept as
   `best_model`. The learning curve flattens after about 5–6M steps; a full 10M-step run takes
-  about 2 hours on a GPU.
+  about 2–3 hours on a GPU.
 - Final results use 3 seeds (`--seed 0`, `1`, `2`).
 
 ### Run folders
@@ -52,7 +52,7 @@ training/tensorboard.sh [run_id]                 # learning curves (default: the
 
 ```bash
 python training/evaluate.py                      # CURRENT run vs baselines, 50 episodes
-python training/evaluate.py --run run_20261118-190755 --episodes 100
+python training/evaluate.py --run <run_id> --episodes 100
 python training/evaluate.py --stress             # the benchmark: 22 scenarios
 python training/evaluate.py --max_in 15          # change the conditions ([depot] settings)
 ```
@@ -61,14 +61,14 @@ All policies play the same seeded episodes, so the comparison is paired. Policie
 **Random**, **FIFO** (release the oldest, place on the shortest stack), **Nearest** (release
 the one closest to the crane), **Planner** (a strong heuristic priced with the reward's own
 weights: overdue containers first, then the best trade-off of age, travel and reshuffles;
-placement that avoids cliffs, then prefers the stack with the youngest containers), and the **Agent** (deterministic).
+placement that avoids cliffs, then prefers the stack with the youngest containers and the best pyramid fit), and the **Agent** (deterministic).
 
 Output: a summary table (reward, reshuffles per 100 releases, dig rate, crane travel per
-release, idle time, cliffs, full stacks; `*` marks the best), the agent against the best
-baseline per metric, and details per episode and of the yard's shape.
+release, idle time, age at release, cliffs, full stacks, overdue; `*` marks the best), the agent against the best
+baseline per metric, the agent's decision time, and details per episode and of the yard's shape.
 
 `--stress` runs every combination of yard fill (0, 10, …, 90, 95 %) and mean container age
-(30 and 90 days): 22 scenarios × 30 episodes, a table per metric, agent vs Planner per scenario,
+(`stress_age_means`, a younger and an older yard): 22 scenarios × 30 episodes, a table per metric, agent vs Planner per scenario,
 and averages over all scenarios and over the young / old groups. The benchmark settings are in
 `[eval]` of `config.ini`.
 
@@ -79,10 +79,10 @@ yards, so its numbers differ from a plain evaluation.
 
 ```bash
 python training/promote.py                       # the CURRENT run
-python training/promote.py run_20261118-190755   # a specific run
+python training/promote.py <run_id>              # a specific run
 ```
 Copies the run's model, normalizer and `config_used.ini` into `deploy/model/`, plus a `SOURCE`
-label (e.g. `run_20261118-190755/best_model`) that the system records on every order it plans.
+label (`<run_id>/best_model`) that the system records on every order it plans.
 Deployment only ever loads `deploy/model/`, so training a new run never changes the deployed
 model until it is promoted. Restart the API and the worker afterwards (see
 [deploy/README.md](../deploy/README.md)).

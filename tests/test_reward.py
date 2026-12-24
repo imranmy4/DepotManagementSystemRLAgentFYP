@@ -2,6 +2,7 @@
 import configparser
 
 import numpy as np
+import pytest
 
 from depot.config import load_dataclass
 from depot.env import DepotEnv, DepotConfig
@@ -203,12 +204,12 @@ def test_cliff_same_cost_corner_edge_centre():
     assert costs == [-15.0, -15.0, -15.0], costs
 
 
-def test_old_snapshot_with_removed_fields_loads():
+def test_unknown_reward_setting_is_refused():
+    """A typo or a removed term in a config must fail loudly, not be ignored."""
     parser = configparser.ConfigParser()
-    parser["reward"] = {"w_burial": "2.0", "w_height": "0.0", "threshold_divisor": "100",
-                        "w_action_bonus": "0.0", "w_max_idle": "0.0"}
-    cfg = load_dataclass(RewardConfig, parser, "reward")
-    assert cfg.w_burial == 2.0
+    parser["reward"] = {"w_burial": "2.0", "w_height": "0.0"}
+    with pytest.raises(KeyError, match="w_height"):
+        load_dataclass(RewardConfig, parser, "reward")
 
 
 def test_late_bonus_ramps_from_onset_to_deadline():
