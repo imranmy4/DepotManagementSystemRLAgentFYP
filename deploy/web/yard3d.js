@@ -11,13 +11,26 @@ const BAY = LEN + 0.5, ROW = WID + 0.3, AISLE = 9;
 // Extra gaps inside a focused block (stays within the aisles around it).
 const SPREAD = { bay: 3.2, row: 2.6, tier: 0.9 };
 
+// Age bands follow the deployed model's dwell deadline (`max_age` from /yard): fresh, under half
+// the deadline, before the deadline, overdue, long overdue (over twice the deadline).
 export const AGE_BANDS = [
   { max: 7, color: '#4db6ac', label: 'under 7 days' },
-  { max: 30, color: '#9ccc65', label: '7–30 days' },
-  { max: 90, color: '#ffd54f', label: '30–90 days' },
-  { max: 150, color: '#ff9800', label: '90–150 days' },
-  { max: Infinity, color: '#e53935', label: '150+ days' },
+  { max: 0, color: '#9ccc65', label: '' },
+  { max: 0, color: '#ffd54f', label: '' },
+  { max: 0, color: '#ff9800', label: '' },
+  { max: Infinity, color: '#e53935', label: '' },
 ];
+
+/** Set the band limits from the deadline (days); returns true when they changed. */
+export function setDeadline(maxAge) {
+  const d = Math.round(maxAge), half = Math.max(8, Math.round(d / 2));
+  if (AGE_BANDS[3].max === 2 * d) return false;
+  AGE_BANDS[1].max = half; AGE_BANDS[1].label = `7–${half} days`;
+  AGE_BANDS[2].max = d; AGE_BANDS[2].label = `${half}–${d} days (deadline)`;
+  AGE_BANDS[3].max = 2 * d; AGE_BANDS[3].label = `${d}–${2 * d} days, overdue`;
+  AGE_BANDS[4].label = `${2 * d}+ days, long overdue`;
+  return true;
+}
 export const NEXT_COLOR = '#ff4fd8', TARGET_COLOR = '#3fb950', PICK_COLOR = '#39d0ff';
 
 export const bandOf = days => AGE_BANDS.findIndex(b => days < b.max);

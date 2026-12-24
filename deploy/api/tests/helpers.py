@@ -43,3 +43,9 @@ class StubPolicy:
 
     def act(self, env):
         return self.action if self.action is not None else int(np.flatnonzero(env.action_masks())[0])
+
+    def ranked(self, env, k=3):
+        """The chosen action with probability 1, then other valid actions with 0."""
+        chosen = self.act(env)
+        others = [int(a) for a in np.flatnonzero(env.action_masks()) if a != chosen]
+        return [(chosen, 1.0)] + [(a, 0.0) for a in others[:k - 1]]

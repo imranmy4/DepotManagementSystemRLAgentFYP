@@ -58,6 +58,7 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--
 .badge.inbound { color: #79c0ff; } .badge.outbound { color: #d2a8ff; }
 .badge.queued { color: var(--muted); } .badge.in_progress { color: var(--warn); }
 .badge.done { color: var(--ok); } .badge.rejected { color: var(--bad); }
+.badge.aborted { color: var(--bad); }
 .mono { font-family: ui-monospace, monospace; }
 
 .steps { list-style: none; padding: 0; margin: 0 0 10px; }
@@ -98,3 +99,11 @@ td { padding: 5px 4px; border-top: 1px solid var(--line); vertical-align: top; }
 #corr-state p { margin: 0 0 8px; }
 #corr-state input { margin-bottom: 8px; }
 .warn { color: var(--warn); font-size: 12px; }
+
+/* "Why this choice": the model's top candidates for the current order */
+.why { margin-top: 10px; font-size: 12px; }
+.why summary { cursor: pointer; color: var(--muted); }
+.why table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+.why th, .why td { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+.why th { color: var(--muted); font-weight: normal; }
+.why tr.chosen td { color: var(--next); font-weight: 600; }

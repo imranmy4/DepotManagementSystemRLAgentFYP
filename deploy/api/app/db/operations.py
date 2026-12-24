@@ -10,6 +10,8 @@ Order flow:
     confirm_move (operator confirms each move, in order) -> locations updated; the last
                                                            move completes the order
     reject_order (before any move is confirmed, with a reason) -> rejected
+    abort_order (after some moves are confirmed, with a reason) -> aborted; the confirmed moves
+                                                    stay, the remaining planned ones are dropped
 
 Corrections (a move made outside the system, e.g. weekend housekeeping):
     record_correction -> a done order of type correction with one done relocate move
@@ -258,9 +260,11 @@ def _target_slot(rows: list[MoveLog]) -> int:
     return last.to_slot_id if last.move_type == MoveType.STORE else last.from_slot_id
 
 
-def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> list[MoveLog]:
+def plan_moves(session: Session, order_id: int, moves: list[PlannedMove],
+               explanation: dict | None = None) -> list[MoveLog]:
     """Store the policy's crane instructions for an in-progress order as planned moves, and keep
-    its choice on the order (model_slot_id / model_container_no) for later comparison."""
+    its choice on the order (model_slot_id / model_container_no) for later comparison, with the
+    explanation of the choice if given (adapter.explain)."""
     order = _lock_order(session, order_id)
     if order.status != OrderStatus.IN_PROGRESS:
         raise OperationError(f"order {order_id} is {order.status.value}, not in_progress")
@@ -270,6 +274,7 @@ def plan_moves(session: Session, order_id: int, moves: list[PlannedMove]) -> lis
     order.model_slot_id = _target_slot(rows)
     if order.type == OrderType.OUTBOUND:
         order.model_container_no = rows[-1].container_no
+    order.explanation = explanation
     session.flush()
     return rows
 
@@ -362,6 +367,31 @@ def reject_order(session: Session, order_id: int, reason: str) -> Order:
     order.reject_reason = reason[:200]
     if order.type == OrderType.OUTBOUND:
         order.container_no = None
+    session.flush()
+    return order
+
+
+def abort_order(session: Session, order_id: int, reason: str) -> Order:
+    """Stop an in-progress order after some of its moves were confirmed (e.g. crane fault, change
+    of plan): the confirmed moves stay (they happened), the remaining planned ones are deleted and
+    the crane is free again. An outbound abort leaves its container in the yard. An order with no
+    confirmed moves is rejected instead (reject_order)."""
+    if not reason.strip():
+        raise OperationError("an abort needs a reason")
+    order = _lock_order(session, order_id)
+    if order.status != OrderStatus.IN_PROGRESS:
+        raise OperationError(f"order {order_id} is {order.status.value}, not in_progress")
+    moves = order_moves(session, order_id)
+    if not any(m.status == MoveStatus.DONE for m in moves):
+        raise OperationError(f"order {order_id} has no confirmed moves: reject it instead")
+    for m in moves:
+        if m.status == MoveStatus.PLANNED:
+            session.delete(m)
+    order.status = OrderStatus.ABORTED
+    order.reject_reason = reason.strip()[:200]
+    order.completed_at = db_now(session)
+    if order.type == OrderType.OUTBOUND:
+        order.container_no = None       # the container was not released
     session.flush()
     return order
 
