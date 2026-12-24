@@ -40,6 +40,15 @@ def test_page_has_panel_and_product_page_has_not(demo):
     assert "demo" not in TestClient(product_app).get("/").text
 
 
+def test_browser_rechecks_ui_files(demo):
+    for client, path in ((demo, "/demo/static/demo.js"), (demo, "/app.js"),
+                         (TestClient(product_app), "/"), (TestClient(product_app), "/app.js")):
+        first = client.get(path)
+        assert first.headers["cache-control"] == "no-cache"
+        again = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
 def test_new_yard_ages_follow_the_model():
     r12 = DepotConfig(warmstart_age_mean=5, warmstart_age_mean_max=20, warmstart_age_max=60)
     assert sim.default_ages(r12) == (12, 60)
