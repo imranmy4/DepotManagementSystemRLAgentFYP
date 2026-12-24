@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import worker
 from app.db.models import Container, Order, OrderStatus
 from app.main import app as product_app
+from depot.config import DepotConfig
 from helpers import StubPolicy, TINY
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "demo"))
@@ -37,6 +38,13 @@ def test_page_has_panel_and_product_page_has_not(demo):
     assert demo.get("/demo/static/demo.js").status_code == 200
     assert demo.get("/app.js").status_code == 200
     assert "demo" not in TestClient(product_app).get("/").text
+
+
+def test_new_yard_ages_follow_the_model():
+    r12 = DepotConfig(warmstart_age_mean=5, warmstart_age_mean_max=20, warmstart_age_max=60)
+    assert sim.default_ages(r12) == (12, 60)
+    fixed = DepotConfig(warmstart_age_mean=30, warmstart_age_max=90)      # no range of means
+    assert sim.default_ages(fixed) == (30, 90)
 
 
 def test_build_fills_the_yard(demo, committed):

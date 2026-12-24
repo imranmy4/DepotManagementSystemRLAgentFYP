@@ -111,6 +111,13 @@ def clear_all(sys_: System) -> None:
     sys_.redis.delete(order_queue.OUTBOUND, order_queue.INBOUND, order_queue.PROCESSING)
 
 
+def default_ages(cfg) -> tuple[int, int]:
+    """(mean, max) container age in days for a new yard: the middle of the mean ages the model was
+    trained on, and its oldest pre-filled age."""
+    mean = (cfg.warmstart_age_mean + max(cfg.warmstart_age_mean, cfg.warmstart_age_mean_max)) / 2
+    return max(1, round(mean)), max(1, int(cfg.warmstart_age_max))
+
+
 def build_yard(sys_: System, fill: float, mode: str, age_mean: float, age_max: int,
                seed: int) -> int:
     """Start over with a pre-filled yard. Each container arrives through a normal inbound
