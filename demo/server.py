@@ -20,7 +20,6 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 DEMO_DIR = Path(__file__).resolve().parent
@@ -31,7 +30,7 @@ import sim  # noqa: E402
 from app import order_queue, worker  # noqa: E402
 from app.db.operations import OperationError  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
-from app.main import health, operation_error  # noqa: E402
+from app.main import UIFiles, health, operation_error  # noqa: E402
 from app.routers import moves, orders, yard  # noqa: E402
 from app.settings import DEPLOY_DIR  # noqa: E402
 
@@ -199,8 +198,8 @@ def page():
     return html.replace("</head>", PANEL + "</head>", 1)
 
 
-app.mount("/demo/static", StaticFiles(directory=DEMO_DIR / "web"), name="demo")
-app.mount("/", StaticFiles(directory=DEPLOY_DIR / "web", html=True), name="web")
+app.mount("/demo/static", UIFiles(directory=DEMO_DIR / "web"), name="demo")
+app.mount("/", UIFiles(directory=DEPLOY_DIR / "web", html=True), name="web")
 
 
 def main():
