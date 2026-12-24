@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from depot.reward import RewardConfig, RewardCalculator
 from depot.reshuffle import RESHUFFLERS
-from depot.shape import centre_depth, profile_caps, pyramid_targets
+from depot.shape import centre_depth, profile_caps, pyramid_targets, shape_deviation
 
 @dataclass
 class DepotConfig:
@@ -63,6 +63,13 @@ class DepotConfig:
     # Where blocking containers are moved on a retrieval: "minmax" (Caserta et al. 2009, the
     # original) or "ranked" (MinMax extended with distance and stack shape; depot.reshuffle).
     reshuffler: str = "minmax"
+    # Mixed sizes: the blocks (comma-separated indices) that hold only 40 ft boxes; all others hold
+    # only 20 ft. "" = one size, no size in the observation. Every block has the same footprint:
+    # n_bays = 2 bays of 20 ft, or 1 bay of 40 ft, so a 40 ft block holds half as many boxes. Its
+    # second bay stays in the arrays but does not exist (DepotEnv.exists).
+    blocks_40ft: str = ""
+    # Share of inbound boxes and of outbound orders that are 40 ft (used with blocks_40ft only).
+    frac_40: float = 0.0
 
 
 class DepotEnv(gym.Env):
@@ -87,6 +94,25 @@ class DepotEnv(gym.Env):
         self.shape_targets, self.shape_floor = pyramid_targets(self.Ba, self.R, self.H,
                                                                c.profile_step)
 
+        # Box size of each block: 0 = 20 ft, 1 = 40 ft.
+        ids = [int(b) for b in str(c.blocks_40ft).split(",") if b.strip()]
+        self.mixed = bool(ids)
+        self.block_size = np.zeros(self.B, dtype=np.int64)
+        if self.mixed:
+            assert len(set(ids)) == len(ids) < self.B and min(ids) >= 0 and max(ids) < self.B, \
+                f"blocks_40ft={c.blocks_40ft!r}: need distinct blocks of 0..{self.B - 1}, not all"
+            assert 0.0 < c.frac_40 < 1.0, f"frac_40={c.frac_40}: must be between 0 and 1"
+            assert self.Ba == 2, "mixed sizes need n_bays = 2 (one 40 ft bay = two 20 ft bays)"
+            self.block_size[ids] = 1
+        # (B, Ba, R): stacks that exist (all of them with one size).
+        self.exists = np.ones((self.B, self.Ba, self.R), dtype=bool)
+        self.exists[self.block_size == 1, 1:] = False
+        self.n_slots = int(self.exists.sum()) * self.H
+        if self.mixed:
+            # Pyramid targets of a 40 ft block (row caps are the same: 2 bays have no middle).
+            targets, floor = pyramid_targets(1, self.R, self.H, c.profile_step)
+            self._shape_40 = (np.pad(targets, ((0, 0), (0, 1), (0, 0))), floor)
+
         # Action space sizes
         self.n_inbound  = self.B * self.Ba * self.R
         self.n_outbound = self.B * self.Ba * self.R * self.H
@@ -102,9 +128,11 @@ class DepotEnv(gym.Env):
         n_stack_feat = 4   # height, top_dwell, max_dwell, dist_to_cr
         max_d_size   = self.B
         scalar_size  = 7   # mode, crane_pos(3), occ, mean_d, std_d (no tick: see step)
+        # Mixed sizes: order size, fill of the 20 ft and 40 ft blocks, 40 ft flag per block.
+        mixed_size   = 3 + self.B if self.mixed else 0
         self.obs_size = (n_grid_ch * grid_size
                          + n_stack_feat * stack_size
-                         + max_d_size + scalar_size)
+                         + max_d_size + scalar_size + mixed_size)
 
         # Gymnasium spaces. Every feature is >= 0 (empty slots encode as 0 in the
         # dwell channel and are flagged by the occupancy channel), so low=0.
@@ -126,6 +154,10 @@ class DepotEnv(gym.Env):
         self.ep_target_fill = 0.0
         self.n_in_remaining  = 0
         self.n_out_remaining = 0
+        # Mixed sizes: size of each remaining box / order of the day, next one first (as long as
+        # the counts above), and the demand dropped this episode, [[in 20, in 40], [out 20, out 40]].
+        self._in_sizes, self._out_sizes = [], []
+        self.dropped = np.zeros((2, 2), dtype=np.int64)
         self.crane_pos = np.array([0, 0, 0], dtype=np.int32)
 
         self.reward_calc = RewardCalculator(reward_config or RewardConfig(), self)
@@ -148,6 +180,8 @@ class DepotEnv(gym.Env):
         Scalars (7): mode (0 inbound / 1 outbound), crane position (bl, ba, r),
         occupancy ratio, mean and std of the ages in the yard
         Per block (B): age of the oldest container in the block
+        Mixed sizes only: current order's size (1 = 40 ft), fill of the 20 ft and of the 40 ft
+        blocks, then per block (B) 1 if it holds 40 ft boxes
         """
         occupied_mask = self.grid >= 0                       # (B, Ba, R, H)
         occupancy = occupied_mask.astype(np.float32)         # 1 occupied / 0 empty
@@ -174,7 +208,7 @@ class DepotEnv(gym.Env):
             + np.abs(r_idx - self.crane_pos[2])
         ).astype(np.float32)  # (B, Ba, R)
 
-        occ_ratio = occupied_mask.sum() / self.grid.size
+        occ_ratio = occupied_mask.sum() / self.n_slots
 
         # Yard-wide dwell stats over occupied slots (0 when yard empty)
         occupied_dwell = self.grid[occupied_mask]
@@ -202,9 +236,17 @@ class DepotEnv(gym.Env):
             [mean_d],
             [std_d],
             max_d,
+            *self._mixed_obs(),
         ]).astype(np.float32)
 
         return obs
+
+    def _mixed_obs(self) -> list:
+        """Extra observation parts with mixed sizes; none with one size."""
+        if not self.mixed:
+            return []
+        return [[float(self.order_size)], self._stock() / self._capacity(),
+                self.block_size.astype(np.float32)]
 
     def action_masks(self) -> np.ndarray:
         """
@@ -212,13 +254,17 @@ class DepotEnv(gym.Env):
         Inbound mode  → only inbound indices valid (and only stacks with free tiers)
         Outbound mode → only outbound indices valid: occupied slots whose containers above
                         fit in the free tiers outside their stack
+        Mixed sizes: only blocks of the current order's size, and containers above must fit in
+        blocks of that size
         """
         mask = np.zeros(self.n_actions, dtype=bool)
 
         if self.mode == 0:  # inbound
             # stack has free tier if any tier in the stack is -1
             occupied_per_stack = (self.grid >= 0).sum(axis=3)  # (B, Ba, R)
-            valid_stacks = occupied_per_stack < self.H
+            valid_stacks = (occupied_per_stack < self.H) & self.exists
+            if self.mixed:
+                valid_stacks &= self._order_blocks()[:, None, None]
             mask[:self.n_inbound] = valid_stacks.flatten()
         else:  # outbound
             # A buried slot is retrievable only if the containers above it can
@@ -227,10 +273,14 @@ class DepotEnv(gym.Env):
             # need 0 reshuffles, so they are always retrievable.
             heights = (self.grid >= 0).sum(axis=3)             # (B, Ba, R)
             total_free = self.grid.size - int((self.grid >= 0).sum())
+            if self.mixed:                                     # free tiers of the order's size
+                total_free = int((self._capacity() - self._stock())[self.order_size])
             free_outside = total_free - (self.H - heights)     # (B, Ba, R)
             h_idx = np.arange(self.H).reshape(1, 1, 1, self.H)
             n_reshuffles = heights[..., None] - 1 - h_idx      # (B, Ba, R, H)
             feasible = (self.grid >= 0) & (free_outside[..., None] >= n_reshuffles)
+            if self.mixed:
+                feasible &= self._order_blocks()[:, None, None, None]
             mask[self.n_inbound:] = feasible.flatten()
 
         return mask
@@ -244,6 +294,8 @@ class DepotEnv(gym.Env):
             dtype=np.int32,
         )
         self.tick = 0
+        self._in_sizes, self._out_sizes = [], []
+        self.dropped[:] = 0
         self.crane_pos = np.array([0, 0, 0], dtype=np.int32)
 
         self._draw_episode_conditions()
@@ -300,15 +352,16 @@ class DepotEnv(gym.Env):
         frac = min(1.0, max(0.0, self.ep_warmstart))
         if frac <= 0.0:
             return
-        capacity = self.grid.size
+        capacity = self.n_slots
         n_fill = min(capacity, int(round(frac * capacity)))
-        n_stacks = self.B * self.Ba * self.R
+        n_stacks = int(self.exists.sum())
 
         base, extra = divmod(n_fill, n_stacks)
         heights = np.full(n_stacks, base, dtype=np.int32)
         if extra:
             heights[self.np_random.permutation(n_stacks)[:extra]] += 1
-        heights = heights.reshape(self.B, self.Ba, self.R)
+        flat, heights = heights, np.zeros(self.exists.shape, dtype=np.int32)
+        heights[self.exists] = flat
 
         tier = np.arange(self.H).reshape(1, 1, 1, self.H)
         occupied = tier < heights[..., None]                       # (B, Ba, R, H)
@@ -442,21 +495,86 @@ class DepotEnv(gym.Env):
         """Total occupied slots across the yard."""
         return int((self.grid >= 0).sum())
 
-    def _yard_full(self) -> bool:
-        """True when every slot in the yard is occupied."""
-        return self._yard_occupancy() >= self.grid.size
+    # ─── Mixed sizes (index 0 = 20 ft, 1 = 40 ft; all 0 with one size) ──
+
+    @property
+    def order_size(self) -> int:
+        """Size of the box being placed (inbound) or ordered (outbound)."""
+        sizes = self._in_sizes if self.mode == 0 else self._out_sizes
+        return sizes[0] if sizes else 0
+
+    def same_size(self, bl: int) -> np.ndarray:
+        """(B,) bool: blocks that hold the same size as block `bl`."""
+        return self.block_size == self.block_size[bl]
+
+    def shape_miss(self, heights: np.ndarray, blocks=slice(None)) -> np.ndarray:
+        """Tiers off the pyramid target per block (depot.shape.shape_deviation) for the (n, Ba, R)
+        heights of `blocks`, each against the targets of its own size."""
+        miss = np.zeros(len(heights))
+        is_40 = self.block_size[blocks] == 1
+        for sel, shape in ((~is_40, (self.shape_targets, self.shape_floor)),
+                           (is_40, self._shape_40 if self.mixed else None)):
+            if sel.any():
+                miss[sel] = shape_deviation(heights[sel], *shape)
+        return miss
+
+    def _order_blocks(self) -> np.ndarray:
+        """(B,) bool: blocks of the current order's size."""
+        return self.block_size == self.order_size
+
+    def _stock(self) -> np.ndarray:
+        """Containers in the yard per size."""
+        return np.bincount(self.block_size, weights=(self.grid >= 0).sum(axis=(1, 2, 3)),
+                           minlength=2)
+
+    def _capacity(self) -> np.ndarray:
+        """Slots per size."""
+        return np.bincount(self.block_size, weights=self.exists.sum(axis=(1, 2)), minlength=2) * self.H
 
     def _draw_new_tick_demand(self):
         """Sample inbound/outbound counts for a new tick: uniform in [0, cap], the caps leaning
         towards the episode's target fill when mean-reverting demand is on."""
         cap_in, cap_out = self.ep_max_in, self.ep_max_out
         if self.ep_target_fill > 0:
-            fill = self._yard_occupancy() / self.grid.size
+            fill = self._yard_occupancy() / self.n_slots
             lean = self.config.demand_pull * (self.ep_target_fill - fill)
             cap_in = int(round(cap_in * float(np.clip(1 + lean, 0.0, 2.0))))
             cap_out = int(round(cap_out * float(np.clip(1 - lean, 0.0, 2.0))))
         self.n_in_remaining  = int(self.np_random.integers(0, cap_in + 1))
         self.n_out_remaining = int(self.np_random.integers(0, cap_out + 1))
+        if self.mixed:
+            self._in_sizes, self._out_sizes = (
+                (self.np_random.random(n) < self.config.frac_40).astype(int).tolist()
+                for n in (self.n_in_remaining, self.n_out_remaining))
+
+    def _drop_unservable_inbound(self):
+        """Drop inbound demand that fits nowhere: the yard (or the box's size) is full."""
+        full = self._stock() >= self._capacity()
+        if self.mixed:
+            self.n_in_remaining, self._in_sizes = self._keep(self._in_sizes, ~full, 0)
+        elif full[0]:
+            self.n_in_remaining = 0
+
+    def _drop_unservable_outbound(self):
+        """Drop outbound demand with nothing to release: the yard has no box (of that size)."""
+        stock = self._stock()
+        if self.mixed:
+            self.n_out_remaining, self._out_sizes = self._keep(self._out_sizes, stock > 0, 1)
+        elif stock[0] == 0:
+            self.n_out_remaining = 0
+
+    def _keep(self, sizes, servable, direction):
+        """(count, sizes) of the demand whose size is servable; the rest is counted as dropped."""
+        kept = [s for s in sizes if servable[s]]
+        self.dropped[direction] += (np.bincount(sizes, minlength=2)
+                                    - np.bincount(kept, minlength=2)) if sizes else 0
+        return len(kept), kept
+
+    def _covers_outbound(self) -> bool:
+        """True when the yard holds enough boxes (of each size) for the day's orders."""
+        if self.mixed:
+            return bool((self._stock() >= np.bincount(self._out_sizes, minlength=2)).all())
+        return self._yard_occupancy() >= self.n_out_remaining
 
     def _resolve_mode(self) -> bool:
         """
@@ -466,20 +584,17 @@ class DepotEnv(gym.Env):
 
         - outbound demand is impossible from an empty yard  -> dropped
         - inbound demand is impossible into a full yard      -> dropped
+          (mixed sizes: per size)
         - outbound first when the yard can cover it, or when no inbound demand remains;
           otherwise inbound
         """
-        if self.n_out_remaining > 0 and self._yard_occupancy() == 0:
-            self.n_out_remaining = 0
-        if self.n_in_remaining > 0 and self._yard_full():
-            self.n_in_remaining = 0
+        self._drop_unservable_outbound()
+        self._drop_unservable_inbound()
 
         if self.n_in_remaining == 0 and self.n_out_remaining == 0:
             return False
 
-        if self.n_out_remaining > 0 and (
-            self._yard_occupancy() >= self.n_out_remaining or self.n_in_remaining == 0
-        ):
+        if self.n_out_remaining > 0 and (self._covers_outbound() or self.n_in_remaining == 0):
             self.mode = 1  # outbound
         else:
             self.mode = 0  # inbound
@@ -493,6 +608,9 @@ class DepotEnv(gym.Env):
         assert h < self.H, f"Stack ({bl},{ba},{r}) is full"
         self.grid[bl, ba, r, h] = 0  # dwell starts at 0
         self.n_in_remaining -= 1
+        if self._in_sizes:
+            assert self.block_size[bl] == self._in_sizes[0], f"block {bl} holds the other size"
+            self._in_sizes.pop(0)
 
     def _apply_outbound(self, bl: int, ba: int, r: int, h: int):
         """
@@ -517,6 +635,9 @@ class DepotEnv(gym.Env):
         self.grid[bl, ba, r, h] = -1
 
         self.n_out_remaining -= 1
+        if self._out_sizes:
+            assert self.block_size[bl] == self._out_sizes[0], f"block {bl} holds the other size"
+            self._out_sizes.pop(0)
         return dist, reshuffle_dists, reshuffle_moves
 
     def plan_relocations(self, bl: int, ba: int, r: int, h: int) -> list:
@@ -552,20 +673,20 @@ class DepotEnv(gym.Env):
         advance the tick.
         """
         if self.mode == 0:  # finished an inbound
-            if self.n_in_remaining > 0 and not self._yard_full():
+            self._drop_unservable_inbound()
+            if self.n_in_remaining > 0:
                 return  # keep placing
-            self.n_in_remaining = 0  # drop inbound that no longer fits (yard full)
-            if self.n_out_remaining > 0 and self._yard_occupancy() > 0:
+            self._drop_unservable_outbound()
+            if self.n_out_remaining > 0:
                 self.mode = 1
             else:
-                self.n_out_remaining = 0
                 self._advance_tick()
         else:  # finished an outbound
-            if self.n_out_remaining > 0 and self._yard_occupancy() > 0:
+            self._drop_unservable_outbound()
+            if self.n_out_remaining > 0:
                 return  # keep retrieving
-            self.n_out_remaining = 0  # drop outbound demand the empty yard can't serve
-            if self.n_in_remaining > 0 and not self._yard_full():
+            self._drop_unservable_inbound()
+            if self.n_in_remaining > 0:
                 self.mode = 0
             else:
-                self.n_in_remaining = 0
                 self._advance_tick()

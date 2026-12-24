@@ -15,8 +15,6 @@ tradeoff, which is the part the RL agent is meant to learn.
 """
 import numpy as np
 
-from depot.shape import shape_deviation
-
 
 def _pick_best(valid, keys, rng, maximize):
     """Pick the valid action with the best key; break ties uniformly at random."""
@@ -122,16 +120,16 @@ def planner_action(env, rng):
         new_h = int(heights[bl, ba, r]) + 1
         excess = 0
         for nba, nr in ((ba - 1, r), (ba + 1, r), (ba, r - 1), (ba, r + 1)):
-            if 0 <= nba < env.Ba and 0 <= nr < env.R:
+            if 0 <= nba < env.Ba and 0 <= nr < env.R and env.exists[bl, nba, nr]:
                 excess += max(0, new_h - int(heights[bl, nba, nr]) - tol)
         unsafe = excess + max(0, new_h - int(caps[ba, r]))
         # With the pyramid reward on: the placement that leaves the block closest to the target.
         shape = 0.0
         if shaped:
             block = heights[bl:bl + 1].copy()
-            before = shape_deviation(block, env.shape_targets, env.shape_floor)[0]
+            before = env.shape_miss(block, [bl])[0]
             block[0, ba, r] += 1
-            shape = round(shape_deviation(block, env.shape_targets, env.shape_floor)[0] - before, 6)
+            shape = round(env.shape_miss(block, [bl])[0] - before, 6)
         keys.append((unsafe, int(stack_max[bl, ba, r]), shape, new_h, -float(center_depth[ba, r])))
     best = min(keys)
     tied = valid[[k == best for k in keys]]

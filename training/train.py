@@ -102,6 +102,7 @@ def policy_setup(depot, reward, train_cfg):
                       slot_value_hidden=train_cfg.slot_value_hidden,
                       slot_age_scale=train_cfg.slot_age_scale,
                       slot_position=train_cfg.slot_position,
+                      mixed=env.mixed,
                       max_age=reward.max_age if reward.w_overdue > 0 else None)
         return SlotPolicy, kwargs, False
     if train_cfg.policy == "mlp":

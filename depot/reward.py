@@ -15,8 +15,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from depot.shape import shape_deviation
-
 
 @dataclass
 class RewardConfig:
@@ -94,7 +92,8 @@ class RewardCalculator:
         hs = int(h[ba, r])
         excess, n_nb = 0, 0
         for nba, nr in ((ba - 1, r), (ba + 1, r), (ba, r - 1), (ba, r + 1)):
-            if 0 <= nba < self.env.Ba and 0 <= nr < self.env.R:
+            if (0 <= nba < self.env.Ba and 0 <= nr < self.env.R
+                    and self.env.exists[bl, nba, nr]):
                 excess += max(0, hs - int(h[nba, nr]) - self.config.cliff_tol)
                 n_nb += 1
         return -self.config.w_cliff * excess / n_nb if n_nb else 0.0
@@ -138,8 +137,7 @@ class RewardCalculator:
         if self.config.w_shape == 0:
             return 0.0
         heights = (self.env.grid >= 0).sum(axis=3)
-        dev = shape_deviation(heights, self.env.shape_targets, self.env.shape_floor)
-        return -self.config.w_shape * float(dev.sum())
+        return -self.config.w_shape * float(self.env.shape_miss(heights).sum())
 
     def tick_penalty(self) -> float:
         """Penalty for one tick: mean log(1 + dwell) of the yard plus a charge per container

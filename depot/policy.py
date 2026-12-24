@@ -11,6 +11,9 @@ policy_kwargs (`yard=(B, Ba, R, H)`, `max_dist`). With `max_age` (the release de
 each slot and stack also gets an overdue flag and its distance to the deadline: on the log-age
 scale alone, 150 vs 160 days differ by only ~0.01 in the input. With `position` each stack also
 gets its closeness to the block centre, so the shared scorer can tell centre from edge stacks.
+With `mixed` (20 ft and 40 ft blocks) each stack knows its size and whether it matches the current
+order, and the yard summary is also taken over the matching blocks alone: "the oldest box" that
+counts is the oldest of the ordered size.
 """
 import torch as th
 from torch import nn
@@ -34,7 +37,7 @@ class SlotNetwork(nn.Module):
     N_GLOBAL = 8
 
     def __init__(self, yard, max_dist, hidden=64, context=64, value_hidden=256, max_age=None,
-                 age_scale=6.0, position=False):
+                 age_scale=6.0, position=False, mixed=False):
         super().__init__()
         self.B, self.Ba, self.R, self.H = yard
         self.max_dist = float(max_dist)
@@ -42,14 +45,18 @@ class SlotNetwork(nn.Module):
         self.max_age = None if max_age is None else float(max_age)
         deadline = 2 if self.max_age else 0
         self.position = bool(position)
-        self.N_STACK = 10 + deadline + int(self.position)   # per-stack features
+        self.mixed = bool(mixed)
+        # per-stack features (mixed: 40 ft flag, matches the order)
+        self.N_STACK = 10 + deadline + int(self.position) + 2 * int(self.mixed)
+        n_global = self.N_GLOBAL + 3 * int(self.mixed)      # order size, fill per size
+        n_yard = (4 if self.mixed else 2) * self.N_STACK    # mean and max (all; matching blocks)
         self.N_SLOT = 4 + deadline          # per-slot features (added to the stack's)
         self.n_cells = self.B * self.Ba * self.R * self.H
         self.n_stacks = self.B * self.Ba * self.R
-        self.context = nn.Sequential(nn.Linear(self.N_GLOBAL + 2 * self.N_STACK, context), nn.ReLU())
+        self.context = nn.Sequential(nn.Linear(n_global + n_yard, context), nn.ReLU())
         self.place_score = _mlp(self.N_STACK + context, hidden, 1)
         self.retrieve_score = _mlp(self.N_STACK + self.N_SLOT + context, hidden, 1)
-        self.value_net = nn.Sequential(nn.Linear(context + 2 * self.N_STACK, value_hidden), nn.ReLU(),
+        self.value_net = nn.Sequential(nn.Linear(context + n_yard, value_hidden), nn.ReLU(),
                                        nn.Linear(value_hidden, value_hidden), nn.ReLU())
         # (Ba, R) closeness to the block centre, the same in every block (0 edge .. 1 inner ring).
         self.register_buffer("centre", th.as_tensor(centre_depth(self.Ba, self.R),
@@ -66,8 +73,9 @@ class SlotNetwork(nn.Module):
         o = 2 * c
         height, top, smax, dist = (obs[:, o + i * s:o + (i + 1) * s].view(n, B, Ba, R) for i in range(4))
         sc = obs[:, o + 4 * s:o + 4 * s + 7]             # mode, crane(3), occ_ratio, mean, std
-        block_max = obs[:, o + 4 * s + 7:o + 4 * s + 7 + B]
-        return occ, dwell, height, top, smax, dist, sc, block_max
+        o += 4 * s + 7
+        block_max, mixed = obs[:, o:o + B], obs[:, o + B:]    # mixed: order size, fills, 40 ft flags
+        return occ, dwell, height, top, smax, dist, sc, block_max, mixed
 
     def _age(self, x):
         """Age in days -> log(1 + age) / age_scale (about 0..1 for ages up to a year)."""
@@ -84,10 +92,18 @@ class SlotNetwork(nn.Module):
 
     def _features(self, obs):
         """Observation -> (stack (n,B,Ba,R,N_STACK), slot (n,B,Ba,R,H,N_SLOT),
-        yard (n, 2*N_STACK): mean and max of the stack features, glob (n, N_GLOBAL))."""
-        occ, dwell, height, top, smax, dist, sc, block_max = self._parse(obs)
+        yard (n, n_yard): mean and max of the stack features, glob (n, n_global))."""
+        occ, dwell, height, top, smax, dist, sc, block_max, mixed = self._parse(obs)
         n, B, Ba, R, H = obs.shape[0], self.B, self.Ba, self.R, self.H
         h = height / H
+        size, exists = [], None
+        if self.mixed:
+            is_40 = mixed[:, 3:].view(n, B, 1, 1).expand(n, B, Ba, R)
+            bay = th.arange(Ba, device=obs.device).view(1, 1, Ba, 1)
+            exists = (is_40 == 0) | (bay == 0)            # a 40 ft block has one bay
+            match = (is_40 == mixed[:, :1].view(n, 1, 1, 1)) & exists
+            size = [is_40, match.to(obs.dtype)]
+            h = h.masked_fill(~exists, -1.0)              # no neighbour there
         # In-block neighbour heights (up/down/left/right); -1 marks no neighbour.
         pad = nn.functional.pad(h, (1, 1, 1, 1), value=-1.0)
         nb = th.stack([pad[:, :, :-2, 1:-1], pad[:, :, 2:, 1:-1],
@@ -102,18 +118,27 @@ class SlotNetwork(nn.Module):
             h - nb_mean,
             *self._deadline(smax, height > 0),
             *([self.centre.expand(n, B, Ba, R)] if self.position else []),
+            *size,
         ], dim=-1)                                                       # (n, B, Ba, R, N_STACK)
+        if self.mixed:
+            stack = stack * exists.unsqueeze(-1)
 
         tier = th.arange(H, device=obs.device, dtype=obs.dtype).view(1, 1, 1, 1, H)
         above = (height.unsqueeze(-1) - 1 - tier).clamp(min=0) * occ     # containers above the slot
         slot = th.stack([occ, self._age(dwell), above / H, tier.expand_as(occ) / H,
                          *self._deadline(dwell, occ > 0)], dim=-1)
 
-        yard = th.cat([stack.mean(dim=(1, 2, 3)), stack.amax(dim=(1, 2, 3))], dim=-1)
+        yard = [stack.mean(dim=(1, 2, 3)), stack.amax(dim=(1, 2, 3))]
+        if self.mixed:
+            m = match.unsqueeze(-1)
+            yard += [(stack * m).sum(dim=(1, 2, 3)) / m.sum(dim=(1, 2, 3)),
+                     stack.masked_fill(~m, -1.0).amax(dim=(1, 2, 3))]
+        yard = th.cat(yard, dim=-1)
         glob = th.stack([sc[:, 0], sc[:, 1] / max(B - 1, 1), sc[:, 2] / max(Ba - 1, 1),
                          sc[:, 3] / max(R - 1, 1), sc[:, 4],
                          self._age(sc[:, 5]), self._age(sc[:, 6]),
-                         self._age(block_max).mean(-1)], dim=-1)
+                         self._age(block_max).mean(-1),
+                         *(mixed[:, i] for i in range(3 if self.mixed else 0))], dim=-1)
         return stack, slot, yard, glob
 
     def _actor(self, stack, slot, ctx):
@@ -153,12 +178,13 @@ class SlotPolicy(MaskableActorCriticPolicy):
 
     def __init__(self, *args, yard=None, max_dist=None, slot_hidden=64, max_age=None,
                  slot_context=64, slot_value_hidden=256, slot_age_scale=6.0, slot_position=False,
-                 **kwargs):
+                 mixed=False, **kwargs):
         self.yard, self.max_dist, self.slot_hidden = tuple(yard), max_dist, slot_hidden
         self.max_age = max_age
         self.slot_context, self.slot_value_hidden = slot_context, slot_value_hidden
         self.slot_age_scale = slot_age_scale
         self.slot_position = slot_position
+        self.mixed = mixed
         super().__init__(*args, **kwargs)
 
     def _build_mlp_extractor(self) -> None:
@@ -166,7 +192,7 @@ class SlotPolicy(MaskableActorCriticPolicy):
                                          context=self.slot_context,
                                          value_hidden=self.slot_value_hidden,
                                          max_age=self.max_age, age_scale=self.slot_age_scale,
-                                         position=self.slot_position)
+                                         position=self.slot_position, mixed=self.mixed)
 
     def _build(self, lr_schedule) -> None:
         super()._build(lr_schedule)
@@ -184,5 +210,5 @@ class SlotPolicy(MaskableActorCriticPolicy):
         data.update(yard=self.yard, max_dist=self.max_dist, slot_hidden=self.slot_hidden,
                     max_age=self.max_age, slot_context=self.slot_context,
                     slot_value_hidden=self.slot_value_hidden, slot_age_scale=self.slot_age_scale,
-                    slot_position=self.slot_position)
+                    slot_position=self.slot_position, mixed=self.mixed)
         return data

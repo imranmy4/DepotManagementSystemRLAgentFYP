@@ -81,12 +81,13 @@ def shape_deviation(heights: np.ndarray, targets: np.ndarray, floor: np.ndarray)
     return np.maximum(0.0, dev - floor[n])
 
 
-def centre_minus_edge(heights: np.ndarray, Ba: int, R: int) -> float:
+def centre_minus_edge(heights: np.ndarray, Ba: int, R: int, exists=True) -> float:
     """Mean height of the innermost ring minus mean height of the outer edge, over non-empty
-    blocks (> 0 = pyramid, 0 = flat, < 0 = outer-ring-heavy). heights (B, Ba, R)."""
+    blocks (> 0 = pyramid, 0 = flat, < 0 = outer-ring-heavy). heights (B, Ba, R); exists (B, Ba, R):
+    stacks to count."""
     ring, inner = block_rings(Ba, R)
     used = heights.reshape(len(heights), -1).sum(axis=1) > 0
     if inner == 0 or not used.any():
         return 0.0
-    h = heights[used]
-    return float(h[:, ring == inner].mean() - h[:, ring == 0].mean())
+    count = np.broadcast_to(exists, heights.shape) & used[:, None, None]
+    return float(heights[count & (ring == inner)].mean() - heights[count & (ring == 0)].mean())

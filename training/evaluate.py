@@ -34,7 +34,7 @@ from baselines import random_action, fifo_action, nearest_action, planner_action
 from depot.config import load_run_config
 from depot.env import DepotEnv, DepotConfig
 from depot.inference import Policy
-from depot.shape import centre_minus_edge, shape_deviation
+from depot.shape import centre_minus_edge
 
 
 @dataclasses.dataclass
@@ -57,6 +57,10 @@ METRIC_KEYS = ["reward", "inbound", "outbound", "crane_travel",
                "same_block", "adj_block", "far_block",
                "block_runs", "age_rank", "dwell_out", "overdue",
                "full_stacks", "empty_stacks", "cliffs", "height_std", "pyr_dev", "centre_edge"]
+# Mixed sizes: per-size totals of an episode (suffix _20 / _40) and dropped demand.
+SIZE_KEYS = [f"{k}_{s}" for s in (20, 40) for k in
+             ("outbound", "crane_travel", "reshuffles", "age_rank", "overdue", "dropped_in",
+              "dropped_out")]
 
 
 def _outbound_metrics(env, action):
@@ -66,7 +70,7 @@ def _outbound_metrics(env, action):
     delta_bl   = block distance between crane and target (0=same, 1=adj, >=2=far).
     dwell      = age of the retrieved container.
     age_rank   = its place in the yard's age order: 1 = oldest in the yard, 0 = youngest
-                 (ties count half).
+                 (ties count half). Mixed sizes: among the boxes of its size.
     """
     kind = env.decode_action(action)
     if kind[0] != "outbound":
@@ -74,14 +78,15 @@ def _outbound_metrics(env, action):
     _, bl, ba, r, h = kind
     height = int((env.grid[bl, ba, r, :] >= 0).sum())
     dwell = int(env.grid[bl, ba, r, h])
-    others = env.grid[env.grid >= 0]
+    others = env.grid[env.same_size(bl)]
+    others = others[others >= 0]
     n_other = others.size - 1
     rank = ((others < dwell).sum() + 0.5 * ((others == dwell).sum() - 1)) / n_other \
         if n_other > 0 else 1.0
     return {"dist": env.crane_dist(env.crane_pos, (bl, ba, r)),
             "reshuffles": height - 1 - h,
             "delta_bl": int(env.block_dist(bl, int(env.crane_pos[0]))),
-            "block": bl, "dwell": dwell, "age_rank": float(rank)}
+            "size": int(env.block_size[bl]), "block": bl, "dwell": dwell, "age_rank": float(rank)}
 
 
 def _yard_mean_dwell(env):
@@ -92,17 +97,19 @@ def _yard_mean_dwell(env):
 def _layout_metrics(env):
     """Stack-shape snapshot: % stacks at max height, % empty stacks, % of in-block
     neighbour pairs with a height gap > cliff_tol, std of stack heights, tiers per stack off
-    the pyramid target (depot.shape.shape_deviation) and centre-minus-edge height."""
+    the pyramid target (DepotEnv.shape_miss) and centre-minus-edge height."""
     h = (env.grid >= 0).sum(axis=3)                                  # (B, Ba, R)
-    gaps = np.concatenate([np.abs(np.diff(h, axis=1)).ravel(),       # bay neighbours
-                           np.abs(np.diff(h, axis=2)).ravel()])      # row neighbours
+    ex = env.exists
+    gaps = np.concatenate([np.abs(np.diff(h, axis=1))[ex[:, 1:] & ex[:, :-1]],          # bays
+                           np.abs(np.diff(h, axis=2))[ex[:, :, 1:] & ex[:, :, :-1]]])   # rows
+    stacks = h[ex]
     tol = env.reward_calc.config.cliff_tol
-    return {"full_stacks": 100.0 * (h == env.H).mean(),
-            "empty_stacks": 100.0 * (h == 0).mean(),
+    return {"full_stacks": 100.0 * (stacks == env.H).mean(),
+            "empty_stacks": 100.0 * (stacks == 0).mean(),
             "cliffs": 100.0 * (gaps > tol).mean() if gaps.size else 0.0,
-            "height_std": float(h.std()),
-            "pyr_dev": float(shape_deviation(h, env.shape_targets, env.shape_floor).sum()) / h.size,
-            "centre_edge": centre_minus_edge(h, env.Ba, env.R)}
+            "height_std": float(stacks.std()),
+            "pyr_dev": float(env.shape_miss(h).sum()) / stacks.size,
+            "centre_edge": centre_minus_edge(h, env.Ba, env.R, ex)}
 
 
 def run_episode(env, choose_action, seed):
@@ -116,6 +123,8 @@ def run_episode(env, choose_action, seed):
     max_age = env.reward_calc.config.max_age
     dwell_samples, occ_samples = [], []
     layout_samples = []
+    by_size = np.zeros((4, 2))      # releases, travel, reshuffles, age rank x (20 ft, 40 ft)
+    overdue_by_size = []
     done = False
     tick = env.tick
     while not done:
@@ -131,6 +140,7 @@ def run_episode(env, choose_action, seed):
                 n_dig += 1
             age_rank += m["age_rank"]
             dwell_out += m["dwell"]
+            by_size[:, m["size"]] += (1, m["dist"], m["reshuffles"], m["age_rank"])
             if m["block"] != last_block:       # a new run of retrievals from one block
                 n_runs += 1
                 last_block = m["block"]
@@ -151,8 +161,11 @@ def run_episode(env, choose_action, seed):
             occ = env.grid[env.grid >= 0]
             dwell_samples += [_yard_mean_dwell(env)] * n_days
             overdue_samples += [100.0 * float((occ > max_age).mean()) if occ.size else 0.0] * n_days
-            occ_samples += [(env.grid >= 0).sum() / env.grid.size] * n_days
+            occ_samples += [(env.grid >= 0).sum() / env.n_slots] * n_days
             layout_samples += [_layout_metrics(env)] * n_days
+            if env.mixed:
+                overdue_by_size += [[_overdue_share(env.grid[env.block_size == s], max_age)
+                                     for s in (0, 1)]] * n_days
         done = term or trunc
     return {
         "reward": reward,
@@ -173,16 +186,47 @@ def run_episode(env, choose_action, seed):
         **{k: float(np.mean([s[k] for s in layout_samples])) if layout_samples else 0.0
            for k in ("full_stacks", "empty_stacks", "cliffs", "height_std", "pyr_dev",
                      "centre_edge")},
+        **(_size_metrics(env, by_size, overdue_by_size) if env.mixed else {}),
     }
+
+
+def _overdue_share(grid, max_age):
+    """% of the containers in `grid` past the release deadline."""
+    occ = grid[grid >= 0]
+    return 100.0 * float((occ > max_age).mean()) if occ.size else 0.0
+
+
+def _size_metrics(env, by_size, overdue_by_size):
+    """SIZE_KEYS of one episode."""
+    overdue = np.mean(overdue_by_size, axis=0) if overdue_by_size else np.zeros(2)
+    rows = dict(zip(("outbound", "crane_travel", "reshuffles", "age_rank"), by_size),
+                overdue=overdue, dropped_in=env.dropped[0], dropped_out=env.dropped[1])
+    return {f"{k}_{name}": float(v[s]) for k, v in rows.items() for s, name in enumerate((20, 40))}
+
+
+def size_performance(res):
+    """{20 | 40: metrics} pooled over the episodes, for the per-size table."""
+    out = {}
+    for s in (20, 40):
+        n = max(1.0, res[f"outbound_{s}"].sum())
+        out[s] = {"releases": res[f"outbound_{s}"].mean(),
+                  "reshuffle%": 100.0 * res[f"reshuffles_{s}"].sum() / n,
+                  "travel/out": res[f"crane_travel_{s}"].sum() / n,
+                  "age_rank%": 100.0 * res[f"age_rank_{s}"].sum() / n,
+                  "overdue%": res[f"overdue_{s}"].mean(),
+                  "dropped_in": res[f"dropped_in_{s}"].mean(),
+                  "dropped_out": res[f"dropped_out_{s}"].mean()}
+    return out
 
 
 def evaluate(choose_action, depot_config, reward_config, n_episodes):
     """Run n_episodes (seeds 0..n-1); return per-episode samples for each metric."""
     env = DepotEnv(depot_config, reward_config=reward_config)
-    acc = {k: [] for k in METRIC_KEYS}
+    keys = METRIC_KEYS + (SIZE_KEYS if env.mixed else [])
+    acc = {k: [] for k in keys}
     for s in range(n_episodes):
         ep = run_episode(env, choose_action, seed=s)
-        for k in METRIC_KEYS:
+        for k in keys:
             acc[k].append(ep[k])
     return {k: np.asarray(v, dtype=float) for k, v in acc.items()}
 
@@ -366,7 +410,8 @@ def _describe_yard(d):
         target = f", demand reverts to fill {d.demand_target_fill:.0%}{span}"
     return (f"{d.n_blocks} blocks ({d.block_rows}x{d.n_blocks // d.block_rows}) x "
             f"{d.n_bays} bays x {d.n_rows} rows x {d.n_tiers} tiers, "
-            f"{length} ticks/episode{target}")
+            f"{length} ticks/episode{target}"
+            + (f", 40 ft blocks {d.blocks_40ft} ({d.frac_40:.0%} of demand)" if d.blocks_40ft else ""))
 
 
 def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
@@ -533,6 +578,17 @@ def main():
                   ("cliff%", "cliffs %", False, "{:.1f}"), ("h_std", "height std", False, "{:.2f}"),
                   ("pyr_dev", "off pyramid", False, "{:.3f}"),
                   ("c_minus_e", "centre-edge", True, "{:.2f}")])
+    if d.blocks_40ft:
+        for s in (20, 40):
+            _print_table(f"{s} ft boxes (dropped = demand per episode the yard could not serve)",
+                         {name: size_performance(res)[s] for name, res in results.items()},
+                         [("releases", "releases", None, "{:.0f}"),
+                          ("reshuffle%", "reshuffles", False, "{:.1f}"),
+                          ("travel/out", "travel", False, "{:.2f}"),
+                          ("age_rank%", "age rank %", None, "{:.1f}"),
+                          ("overdue%", "overdue %", False, "{:.1f}"),
+                          ("dropped_in", "dropped in", None, "{:.1f}"),
+                          ("dropped_out", "dropped out", None, "{:.1f}")])
     print()
 
 

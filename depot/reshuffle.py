@@ -5,7 +5,7 @@ import numpy as np
 
 class Reshuffler:
     """Shared loop: move the containers above the target, top-down, one destination at a time.
-    Subclasses choose each destination (_find_destination)."""
+    Subclasses choose each destination (_find_destination), only in blocks of the same box size."""
 
     def __init__(self, env):
         self.env = env
@@ -105,6 +105,7 @@ class MinMaxReshuffler(Reshuffler):
         grid = self.env.grid
         heights = (grid >= 0).sum(axis=3)
         open_ = heights < self.env.H
+        open_ &= self.env.same_size(src_bl)[:, None, None] & self.env.exists
         open_[src_bl, src_ba, src_r] = False
         # Empty slots are -1 and dwell >= 0, so the raw max is the oldest container.
         smax = grid.max(axis=3).astype(np.float64)
@@ -166,6 +167,7 @@ class RankedReshuffler(Reshuffler):
         B, Ba, R, H = env.B, env.Ba, env.R, env.H
         heights = (grid >= 0).sum(axis=3)                    # (B, Ba, R), container still at source
         open_ = heights < H
+        open_ &= env.same_size(src_bl)[:, None, None] & env.exists
         open_[src_bl, src_ba, src_r] = False
         if not open_.any():
             raise RuntimeError("No valid reshuffle destination — yard is full")
@@ -174,7 +176,7 @@ class RankedReshuffler(Reshuffler):
         after = heights.copy()
         after[src_bl, src_ba, src_r] -= 1
         h_new = heights + 1
-        pad = np.pad(after, ((0, 0), (1, 1), (1, 1)), constant_values=-1)
+        pad = np.pad(np.where(env.exists, after, -1), ((0, 0), (1, 1), (1, 1)), constant_values=-1)
         nbs = np.stack([pad[:, :-2, 1:-1], pad[:, 2:, 1:-1],
                         pad[:, 1:-1, :-2], pad[:, 1:-1, 2:]], -1)     # 4 neighbours, -1 = none
         real = nbs >= 0
