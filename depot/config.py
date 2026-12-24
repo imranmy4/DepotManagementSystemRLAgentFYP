@@ -23,7 +23,7 @@ from typing import get_type_hints
 
 from depot import paths
 from depot.env import DepotConfig
-from depot.reward import LEGACY_REWARD_FIELDS, RewardConfig
+from depot.reward import RewardConfig
 
 
 def _str2bool(v):
@@ -51,16 +51,12 @@ def load_dataclass(dc_type, parser, section):
     """Build a dc_type instance from [section]; absent keys fall back to defaults.
 
     Raises if the section contains a key that isn't a field of the dataclass —
-    that's almost always a typo and silently ignoring it would be worse. Fields of earlier
-    reward versions (LEGACY_REWARD_FIELDS) are skipped so old run snapshots still load.
+    that's almost always a typo and silently ignoring it would be worse.
     """
     hints = get_type_hints(dc_type)
-    legacy = LEGACY_REWARD_FIELDS if dc_type is RewardConfig else frozenset()
     kwargs = {}
     if parser.has_section(section):
         for key, val in parser.items(section):
-            if key in legacy:
-                continue
             if key not in hints:
                 raise KeyError(f"[{section}] has unknown key '{key}' (not a {dc_type.__name__} field)")
             kwargs[key] = _cast(val, hints[key])

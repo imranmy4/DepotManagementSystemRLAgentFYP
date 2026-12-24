@@ -37,8 +37,8 @@ no advance knowledge of future arrivals or departures, and compare it against st
   announced in advance), so the problem is partially observable.
 - Containers are anonymous to the model: it sees only where they are and how long they have been
   in the yard (dwell). Real container numbers live in the database, not in the model.
-- Episodes start from a yard already in operation: 0–95 % full, with long-tailed ages
-  (up to 365 days) sorted oldest at the bottom of each stack.
+- Episodes start from a yard already in operation: 0–95 % full, with long-tailed ages (most boxes
+  young, a few well past the release deadline) sorted oldest at the bottom of each stack.
 
 **Observation:** occupancy and dwell for every slot, per-stack summaries (height, top and
 oldest dwell, distance from the crane), per-block oldest dwell, and yard-level scalars.
@@ -49,13 +49,14 @@ enough free space elsewhere to move the containers above the target). Costs such
 learned from the reward, not forbidden by the mask.
 
 **Reshuffling:** the agent picks *what* to retrieve; the containers on top are moved by an
-external MinMax heuristic (Caserta et al., 2009), which puts each one where it buries nothing
-more urgent, preferring nearby blocks.
+external rule. It extends the MinMax heuristic (Caserta et al., 2009): each container goes where it
+buries nothing more urgent, preferring safe stack heights and nearby blocks.
 
 **Reward** (`depot/reward.py`, weights in `configs/config.ini`): penalties for reshuffles
 (scaled by how far the container is moved), crane travel, burying old containers, cliffs between
-neighbouring stacks (stability), the average age of the yard each day, and containers past a
-release deadline; a bonus for releasing old containers.
+neighbouring stacks (stability), blocks that stray from a pyramid shape, the average age of the yard
+each day, and containers past a release deadline; bonuses for releasing old containers, rising as the
+deadline approaches.
 
 **Learning:** MaskablePPO (sb3-contrib) with VecNormalize, and a custom per-slot scoring network
 (`depot/policy.py`): the same small network scores every stack (placement) and every slot
@@ -65,18 +66,20 @@ Trained on GPU for 10M steps (about 2 hours), 3 random seeds.
 **Evaluation** (`training/evaluate.py`): every policy plays the same seeded episodes (a paired
 comparison) against four baselines: Random, FIFO (oldest out), Nearest (closest to the crane),
 and **Planner**, a strong hand-written heuristic that uses the reward's own weights. The main
-benchmark is a **stress grid**: 22 scenarios (fill 0–95 % × mean age 30 / 90 days).
+benchmark is a **stress grid**: 22 scenarios (yard fill 0–95 % × a younger and an older yard).
 
 ## Results
 
 Results will be added here for the final model. Until then, run the benchmark yourself:
 `python training/evaluate.py --stress` (see [training/README.md](training/README.md)).
 
-**Known limitations:** the cost priorities (how many days of age are worth one reshuffle or one
-block of crane travel) are being re-checked with a domain expert and may change the reward. The
-currently deployed model was trained with 30-day episodes that ended as a hard stop; the code now
-treats the episode end as a time limit (30-day episodes; a continuous 365-day evaluation checks
-that the agent holds up over a year). The retrained model is pending.
+**Known limitations:**
+- The cost priorities (how many days of age are worth one reshuffle or one block of crane travel) come
+  from one industry collaborator; other depots may rank them differently. They are settings, but
+  changing them needs a retrain.
+- The yard layout is simplified: identical blocks, and every stack can be reached from above.
+- Demand per slot is higher than in the depot we visited, chosen to reproduce its typical length of stay.
+- The final model (3 seeds) has not been trained yet.
 
 ---
 
