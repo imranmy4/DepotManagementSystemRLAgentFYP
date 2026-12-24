@@ -32,7 +32,7 @@ class SignificanceConfig:
     test_episodes: int = 50        # paired episodes per policy
     n_resamples: int = 20000       # sign flips / bootstrap samples per comparison
     alpha: float = 0.05            # significance level (intervals cover 1 - alpha)
-    test_baselines: str = "Planner,FIFO,Nearest"
+    test_baselines: str = "Planner,NoDig,FIFO,Nearest"
     workers: int = 4               # policies evaluated at the same time
 
 

@@ -64,8 +64,9 @@ deadline approaches.
 Trained on GPU for 10M steps (about 2 hours), 3 random seeds.
 
 **Evaluation** (`training/evaluate.py`): every policy plays the same seeded episodes (a paired
-comparison) against four baselines: Random, FIFO (oldest out), Nearest (closest to the crane),
-and **Planner**, a strong hand-written heuristic that uses the reward's own weights. The main
+comparison) against five baselines: Random, FIFO (oldest out), Nearest (closest to the crane),
+**Planner**, a strong hand-written heuristic that uses the reward's own weights, and **NoDig**, the
+same heuristic without reshuffles. The main
 benchmark is a **stress grid**: 22 scenarios (yard fill 0–95 % × a younger and an older yard).
 
 ## Results

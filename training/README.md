@@ -61,7 +61,8 @@ All policies play the same seeded episodes, so the comparison is paired. Policie
 **Random**, **FIFO** (release the oldest, place on the shortest stack), **Nearest** (release
 the one closest to the crane), **Planner** (a strong heuristic priced with the reward's own
 weights: overdue containers first, then the best trade-off of age, travel and reshuffles;
-placement that avoids cliffs, then prefers the stack with the youngest containers and the best pyramid fit), and the **Agent** (deterministic).
+placement that avoids cliffs, then prefers the stack with the youngest containers and the best pyramid fit), **NoDig** (the Planner
+restricted to top containers, so it never reshuffles), and the **Agent** (deterministic).
 
 Output: a summary table (reward, reshuffles per 100 releases, dig rate, crane travel per
 release, idle time, age at release, cliffs, full stacks, overdue; `*` marks the best), the agent against the best
@@ -81,7 +82,7 @@ yards, so its numbers differ from a plain evaluation.
 python training/significance.py                              # the CURRENT run
 python training/significance.py --runs <run_a> <run_b> <run_c>   # one run per training seed
 ```
-Compares the agent with the Planner, FIFO and Nearest on the same episodes, one paired difference per
+Compares the agent with the Planner, NoDig, FIFO and Nearest on the same episodes, one paired difference per
 episode. For reshuffles, travel and idle time (and separately overdue and cliffs) it prints the difference
 with a 95 % bootstrap interval, the p-value of a paired sign-flip permutation test, and that p-value after
 Holm's correction for the number of comparisons. With several runs, the agent's value is their mean, and a

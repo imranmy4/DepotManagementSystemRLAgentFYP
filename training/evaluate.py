@@ -9,7 +9,7 @@ depot.inference.Policy, which applies its observation handling from training; re
 reported are the raw env rewards for every policy.
 
 Output:
-  1. SUMMARY — one row per policy (Random, FIFO, Nearest, Planner, Agent) with the headline
+  1. SUMMARY — one row per policy (Random, FIFO, Nearest, Planner, NoDig, Agent) with the headline
      metrics; '*' marks the best value in each column.
   2. AGENT vs BEST BASELINE — for each metric, the agent against whichever baseline did
      best on it, with the % difference and a ✓/✗.
@@ -30,7 +30,7 @@ import time
 import numpy as np
 
 from depot import config as configloader, runs
-from baselines import random_action, fifo_action, nearest_action, planner_action
+from baselines import random_action, fifo_action, nearest_action, nodig_action, planner_action
 from depot.config import load_run_config
 from depot.env import DepotEnv, DepotConfig
 from depot.inference import Policy
@@ -265,7 +265,7 @@ SUMMARY_COLS = [
     ("full%",      "Full stacks %", "stacks at max height",                     False, "{:.1f}"),
     ("overdue%",   "Overdue %",    "containers past the release deadline",      False, "{:.1f}"),
 ]
-BASELINES = ["Random", "FIFO", "Nearest", "Planner"]
+BASELINES = ["Random", "FIFO", "Nearest", "Planner", "NoDig"]
 # Trade-off view (key, label, higher_is_better=None: context, not a goal by itself, fmt).
 TRADEOFF_COLS = [("batch_len", "batch length", None, "{:.2f}"),
                  ("age_rank%", "age rank %", None, "{:.1f}"),
@@ -344,6 +344,7 @@ def _baseline_policies():
         "FIFO":    lambda env, obs: fifo_action(env, rng),
         "Nearest": lambda env, obs: nearest_action(env, rng),
         "Planner": lambda env, obs: planner_action(env, rng),
+        "NoDig":   lambda env, obs: nodig_action(env, rng),
     }
 
 

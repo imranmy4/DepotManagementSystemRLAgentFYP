@@ -8,6 +8,7 @@ one of the three competing objectives the agent must trade off:
   - fifo     : minimise idle time — retrieve the oldest container
   - nearest  : minimise crane travel — retrieve the container nearest the crane
   - planner  : strong rule-of-thumb baseline balancing all three
+  - nodig    : the planner restricted to top containers, so it never reshuffles
 
 FIFO and Nearest share the SAME inbound rule (place on the shortest stack) so
 they differ only in their retrieval strategy. That isolates the outbound
@@ -61,7 +62,7 @@ def nearest_action(env, rng):
 
 # ─── Planner: a reasonable human yard-planner's rule of thumb ────────────────
 
-def planner_action(env, rng):
+def planner_action(env, rng, dig=True):
     """Strong heuristic baseline — what a sensible yard planner would do.
 
     Outbound: containers past the release deadline (reward max_age) go out first; otherwise, and
@@ -69,7 +70,7 @@ def planner_action(env, rng):
       own prices: age bonus (dwell + late) + travel penalty + reshuffle penalty of the
       relocations the env's reshuffler would actually make (env.plan_relocations). I.e. prefer
       old containers, dig only when the age gain outweighs the reshuffles, and prefer nearby
-      ones.
+      ones. With dig=False only the top container of each stack is considered.
     Inbound: obey the same safety rules the agent is rewarded for — never create a cliff
       (> cliff_tol tiers above a neighbour) or exceed the pyramid cap. Among safe stacks,
       keep fresh containers together (youngest oldest-container first), then (reward w_shape on)
@@ -81,6 +82,9 @@ def planner_action(env, rng):
     heights = (env.grid >= 0).sum(axis=3)                         # (B, Ba, R)
 
     if env.mode == 1:
+        if not dig:
+            top = [h == heights[bl, ba, r] - 1 for _, bl, ba, r, h in decoded]
+            valid, decoded = valid[top], [d for d, is_top in zip(decoded, top) if is_top]
         rc = env.reward_calc
         ages = np.array([int(env.grid[bl, ba, r, h]) for _, bl, ba, r, h in decoded])
         overdue = ages > rc.config.max_age
@@ -137,3 +141,7 @@ def planner_action(env, rng):
     tied = valid[[k == best for k in keys]]
     return int(rng.choice(tied))
 
+
+def nodig_action(env, rng):
+    """The Planner without digging: shows how much of the agent's result "never reshuffle" explains."""
+    return planner_action(env, rng, dig=False)
