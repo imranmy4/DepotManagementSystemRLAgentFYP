@@ -75,6 +75,18 @@ and averages over all scenarios and over the young / old groups. The benchmark s
 Rewards are only comparable within one table: the stress grid is weighted towards full, old
 yards, so its numbers differ from a plain evaluation.
 
+## Significance test (`significance.py`)
+
+```bash
+python training/significance.py                              # the CURRENT run
+python training/significance.py --runs <run_a> <run_b> <run_c>   # one run per training seed
+```
+Compares the agent with the Planner, FIFO and Nearest on the same episodes, one paired difference per
+episode. For reshuffles, travel and idle time (and separately overdue and cliffs) it prints the difference
+with a 95 % bootstrap interval, the p-value of a paired sign-flip permutation test, and that p-value after
+Holm's correction for the number of comparisons. With several runs, the agent's value is their mean, and a
+table shows the spread between training seeds. Settings: `[significance]` in `config.ini`.
+
 ## Promote a model to deployment (`promote.py`)
 
 ```bash

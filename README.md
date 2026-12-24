@@ -88,7 +88,7 @@ Results will be added here for the final model. Until then, run the benchmark yo
 ```
 depot/        core package shared by training and deployment: environment, reward, reshuffler,
               policy network, config handling, run folders, model loading (inference)
-training/     train, evaluate (incl. baselines and the stress grid), promote a run → see training/README.md
+training/     train, evaluate (incl. baselines and the stress grid), significance test, promote a run → see training/README.md
 deploy/       the deployable system: FastAPI API, worker, database (Alembic), web UI, Docker → see deploy/README.md
 demo/         demo server: the deployed system plus a control-tower panel (gate traffic, yard builder, time skip, autoplay)
 configs/      config.ini: every environment, reward, training and evaluation setting
@@ -133,6 +133,7 @@ python training/train.py --seed 1           # any setting can be overridden on t
 training/tensorboard.sh                     # learning curves of the latest run
 python training/evaluate.py                 # agent vs baselines, 50 episodes
 python training/evaluate.py --stress        # the benchmark: 22 scenarios
+python training/significance.py             # paired significance test, agent vs baselines
 ```
 
 ### Test
@@ -164,6 +165,6 @@ builder (which wipes the yard).
 ## Configuration
 
 All settings live in `configs/config.ini` (`[depot]` yard and demand, `[reward]` weights,
-`[train]` PPO and network, `[eval]` benchmark). Precedence: code defaults < `config.ini` <
+`[train]` PPO and network, `[eval]` benchmark, `[significance]` test). Precedence: code defaults < `config.ini` <
 command line (`--<setting> value`). Each training run saves the exact configuration it used next
 to the model, and evaluation and deployment always load a model together with its own settings.
