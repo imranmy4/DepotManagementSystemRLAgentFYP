@@ -97,8 +97,9 @@ def system() -> sim.System:
 class BuildIn(BaseModel):
     fill: float = Field(0.5, ge=0, le=0.95)
     mode: str = Field("structured", pattern="^(structured|uniform)$")
-    age_mean: float = Field(40, ge=1, le=365)
-    age_max: int = Field(180, ge=1, le=730)
+    # Left out = the deployed model's training ages (sim.default_ages).
+    age_mean: float | None = Field(None, ge=1, le=365)
+    age_max: int | None = Field(None, ge=1, le=730)
     seed: int = Field(0, ge=0)
 
 
@@ -118,19 +119,25 @@ class StepIn(TrafficIn):
 
 @app.get("/demo/state")
 def state():
-    """Simulated day, yard and move statistics, the model, and the default daily traffic."""
+    """Simulated day, yard and move statistics, the model, and the panel's defaults (daily
+    traffic, ages of a new yard)."""
     sys_ = system()
     cfg = sys_.policy.depot_config
+    age_mean, age_max = sim.default_ages(cfg)
     return dict(day=demo.day, model=sys_.decided_by,
                 yard=[cfg.n_blocks, cfg.n_bays, cfg.n_rows, cfg.n_tiers],
-                max_in=cfg.max_in, max_out=cfg.max_out, **sim.stats(sys_))
+                max_in=cfg.max_in, max_out=cfg.max_out,
+                age_mean=age_mean, age_max=age_max, **sim.stats(sys_))
 
 
 @app.post("/demo/build")
 def build(body: BuildIn):
     """Wipe everything and start over with a pre-filled yard."""
     with demo.lock:
-        n = sim.build_yard(system(), body.fill, body.mode, body.age_mean, body.age_max, body.seed)
+        sys_ = system()
+        mean, oldest = sim.default_ages(sys_.policy.depot_config)
+        n = sim.build_yard(sys_, body.fill, body.mode, body.age_mean or mean,
+                           body.age_max or oldest, body.seed)
         demo.day, demo.rng = 0, random.Random(body.seed)
     return dict(containers=n)
 
