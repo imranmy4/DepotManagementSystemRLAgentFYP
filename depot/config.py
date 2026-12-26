@@ -16,13 +16,14 @@ Typical use:
     depot  = apply_cli(depot, args)                          # CLI overrides
 """
 import os
+import math
 import configparser
 from dataclasses import dataclass, fields, replace
 from typing import get_type_hints
 
 from depot import paths
 from depot.env import DepotConfig
-from depot.reward import LEGACY_REWARD_FIELDS, RewardConfig
+from depot.reward import RewardConfig
 
 
 def _str2bool(v):
@@ -50,16 +51,12 @@ def load_dataclass(dc_type, parser, section):
     """Build a dc_type instance from [section]; absent keys fall back to defaults.
 
     Raises if the section contains a key that isn't a field of the dataclass —
-    that's almost always a typo and silently ignoring it would be worse. Fields of earlier
-    reward versions (LEGACY_REWARD_FIELDS) are skipped so old run snapshots still load.
+    that's almost always a typo and silently ignoring it would be worse.
     """
     hints = get_type_hints(dc_type)
-    legacy = LEGACY_REWARD_FIELDS if dc_type is RewardConfig else frozenset()
     kwargs = {}
     if parser.has_section(section):
         for key, val in parser.items(section):
-            if key in legacy:
-                continue
             if key not in hints:
                 raise KeyError(f"[{section}] has unknown key '{key}' (not a {dc_type.__name__} field)")
             kwargs[key] = _cast(val, hints[key])
@@ -125,12 +122,30 @@ class TrainConfig:
     slot_hidden: int = 64          # hidden width of the per-stack / per-slot scorers
     slot_context: int = 64         # size of the yard-summary context vector
     slot_value_hidden: int = 256   # hidden width of the critic (two layers)
-    slot_age_scale: float = 6.0    # ages enter the network as log(1 + age) / scale (~log(1 + 365))
+    # Give each stack its position in the block (closeness to the centre, depot.shape.centre_depth)
+    # as an input, so the policy can tell centre from edge stacks (pyramid shape). False = the
+    # inputs of earlier models.
+    slot_position: bool = False
+    # Ages enter the network as log(1 + age) / scale. 0 = derive it from the training age range,
+    # log(1 + warmstart_age_max + n_ticks), when the run starts (resolve_age_scale).
+    slot_age_scale: float = 0.0
     # Checkpoint evaluation: every eval_freq steps, on the same eval_episodes fixed episodes,
     # spread over eval_envs parallel envs.
     eval_freq: int = 200_000
     eval_episodes: int = 50
     eval_envs: int = 10
+    # Save a checkpoint (+ its normalizer) every this many total steps (used by --resume).
+    checkpoint_freq: int = 100_000
+
+
+def resolve_age_scale(depot, train_cfg):
+    """train_cfg with slot_age_scale filled in: kept if set, else log(1 + oldest training age),
+    the oldest age being warmstart_age_max plus the longest episode's ageing."""
+    if train_cfg.slot_age_scale > 0:
+        return train_cfg
+    longest = max(depot.n_ticks, depot.n_ticks_max)
+    return replace(train_cfg,
+                   slot_age_scale=float(math.log1p(depot.warmstart_age_max + longest)))
 
 
 def resolve_config(args=None, ini_path=None):
@@ -148,10 +163,19 @@ def resolve_config(args=None, ini_path=None):
     return depot, reward, train_cfg
 
 
-def load_run_config(run_dir):
-    """(DepotConfig, RewardConfig) a run was trained with, from its config_used.ini snapshot."""
+def _read_snapshot(run_dir):
     snap = os.path.join(run_dir, "config_used.ini")
     if not os.path.exists(snap):
         raise FileNotFoundError(f"no config_used.ini in {run_dir}")
-    p = read_ini(snap)
+    return read_ini(snap)
+
+
+def load_run_config(run_dir):
+    """(DepotConfig, RewardConfig) a run was trained with, from its config_used.ini snapshot."""
+    p = _read_snapshot(run_dir)
     return load_dataclass(DepotConfig, p, "depot"), load_dataclass(RewardConfig, p, "reward")
+
+
+def load_run_train_config(run_dir):
+    """TrainConfig a run was trained with, from its snapshot (fields added later: defaults)."""
+    return load_dataclass(TrainConfig, _read_snapshot(run_dir), "train")

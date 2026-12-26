@@ -212,3 +212,84 @@ if __name__ == "__main__":
     test_outbound_with_buried_target_triggers_reshuffle()
     test_relocations_preserve_total_container_count()
     print("\nAll reshuffle tests passed ✓")
+
+# ─── Ranked reshuffler ─────────────────────────────────────────────────
+# Default yard: 6 blocks (2x3 grid), 4x4 stacks, 6 tiers; cliff_tol 1; caps 6 inner 2x2 / 5 outer.
+
+def ranked_env():
+    return fresh_env(reshuffler="ranked")
+
+
+def _dest(env, src, target_h):
+    moves = env.reshuffler.relocate_above(*src, target_h)
+    assert len(moves) == 1
+    return tuple(int(x) for x in moves[0][5:8]), moves[0][0]
+
+
+def test_env_selects_reshuffler_from_config():
+    from depot.reshuffle import MinMaxReshuffler, RankedReshuffler
+    assert isinstance(fresh_env().reshuffler, MinMaxReshuffler)          # default: old models
+    assert isinstance(ranked_env().reshuffler, RankedReshuffler)
+    try:
+        DepotEnv(DepotConfig(reshuffler="nope"))
+    except AssertionError:
+        return
+    raise AssertionError("an unknown reshuffler must be refused")
+
+
+def test_ranked_clean_beats_dirty_then_nearest_then_centre():
+    env = ranked_env()
+    env.grid[0, :, :, 0] = 5                    # block 0 flat at height 1, young (clean for 30)
+    env.grid[0, 1, 1, 1:3] = [50, 30]           # source: target 50, moved box 30 on top
+    env.grid[0, 1, 2, 1] = 40                   # nearest neighbour holds an older box: dirty
+    dest, block_dist = _dest(env, (0, 1, 1), 1)
+    assert block_dist == 0
+    assert dest != (0, 1, 2)                    # never buries the older 40-day box
+    assert dest == (0, 2, 1)                    # distance-1 clean stacks; (0,2,1) is in the centre
+
+
+def test_ranked_avoids_cliff_over_tight_fit():
+    env = ranked_env()
+    env.grid[0, 0, 0, :2] = [1, 1]              # clean, tightest fit, but would become a tower
+    env.grid[0, 3, 3, :2] = [50, 30]            # source in the far corner
+    dest, _ = _dest(env, (0, 3, 3), 0)
+    assert dest != (0, 0, 0)
+    assert dest in {(0, 2, 3), (0, 3, 2)}       # nearest safe stack
+
+
+def test_ranked_respects_pyramid_cap():
+    env = ranked_env()
+    env.grid[0, :, :, :5] = 1                   # block 0 at height 5: outer cap 5, inner cap 6
+    env.grid[0, 0, 0, 4:6] = [50, 30]           # source corner stack: target 50, moved 30
+    dest, block_dist = _dest(env, (0, 0, 0), 4)
+    assert block_dist == 0                      # stays in the block ...
+    assert 1 <= dest[1] <= 2 and 1 <= dest[2] <= 2   # ... on an inner stack (outer > its cap)
+
+
+def test_ranked_clean_before_block_distance():
+    env = ranked_env()
+    env.grid[0, :, :, 0] = 90                   # every stack in block 0 holds an older box: dirty
+    env.grid[0, 0, 0, 1:3] = [95, 30]           # source
+    dest, block_dist = _dest(env, (0, 0, 0), 1)
+    assert block_dist == 1                      # walks to an adjacent block for a clean stack
+
+
+def test_ranked_tightest_fit_among_equal_distance():
+    env = ranked_env()
+    env.grid[0, :, :, 0] = 1                    # flat, all clean for the 30-day box
+    env.grid[0, 0, 1, 0] = 10
+    env.grid[0, 1, 0, 0] = 20                   # same distance and ring as (0,0,1): tighter fit
+    env.grid[0, 1, 1, 1:3] = [50, 30]
+    env.grid[0, 1, 2, 0] = 1
+    dest, _ = _dest(env, (0, 1, 1), 1)
+    assert dest == (0, 1, 0)
+
+
+def test_ranked_tight_fit_beats_nearer_loose_fit():
+    """Within a block, fit (key 4) ranks before bay+row distance (key 5)."""
+    env = ranked_env()
+    env.grid[0, :, :, 0] = 1                    # flat, all clean for the 30-day box (loose fits)
+    env.grid[0, 3, 3, 0] = 28                   # far corner: the tightest fit
+    env.grid[0, 0, 0, 1:3] = [50, 30]           # source in the opposite corner
+    dest, _ = _dest(env, (0, 0, 0), 1)
+    assert dest == (0, 3, 3)

@@ -11,7 +11,7 @@ import time
 import redis
 
 from app import order_queue
-from app.adapter import NoValidAction, decide, load_policy
+from app.adapter import NoValidAction, decide_with_reasons, load_policy
 from app.db.models import Order, OrderStatus
 from app.db.operations import (
     container_count, order_in_progress, plan_moves, reject_order, start_order,
@@ -32,12 +32,14 @@ def process(session, policy, order_id: int, decided_by: str) -> None:
         return
     start_order(session, order_id, decided_by)
     try:
-        moves = decide(session, policy, order)
+        moves, why = decide_with_reasons(session, policy, order)
     except NoValidAction as e:
         reject_order(session, order_id, str(e))
         log.info("order %s rejected: %s", order_id, e)
         return
-    plan_moves(session, order_id, moves)
+    if why["age_warning"]:
+        log.warning("order %s: %s", order_id, why["age_warning"])
+    plan_moves(session, order_id, moves, explanation=why)
     log.info("order %s (%s) planned: %d move(s)", order_id, order.type.value, len(moves))
 
 

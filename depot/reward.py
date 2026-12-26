@@ -1,16 +1,21 @@
-"""Reward terms of the depot env: burial and cliff (towers) on inbound; dwell (a bonus), travel and
-reshuffle on outbound; mean idle and overdue per tick. Retrieval is priced only by the ranked
-operational terms; stack shape is a placement concern.
+"""Reward terms of the depot env: burial, cliff (towers) and centre bonus on inbound; dwell and late (bonuses),
+travel and reshuffle on outbound; mean idle, overdue and pyramid shape per tick. Retrieval is
+priced by the ranked operational terms and, through the per-tick shape term, by the shape a
+release leaves behind.
 
-Weights follow the collaborator's ranking reshuffle > crane travel > dwell time: the full range of
-each less important term fits under one unit of the next (current 6-block yard: travel 0.3 x max
-distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 365) = 1.8 < 2.7). Age enters as
-log(1 + days), so relative age counts: doubling a box's age adds about the same bonus whether it
-is 10 or 100 days old.
+Weights follow the collaborator's ranking reshuffle > crane travel > dwell time for normal boxes:
+the full range of each less important term fits under one unit of the next (current 6-block yard:
+travel 0.3 x max distance 9 = 2.7 < one reshuffle 3; age 0.3 x log(1 + 90) = 1.4 < 2.7). Age
+enters as log(1 + days), so relative age counts: doubling a box's age adds about the same bonus
+whether it is 10 or 100 days old. Old boxes overtake that ranking on purpose (user, 2026-12-06):
+from late_onset_frac x max_age the late bonus rises linearly to w_late (one reshuffle) at the
+deadline, and past it the per-tick overdue charge takes over.
 """
 from dataclasses import dataclass
 
 import numpy as np
+
+from depot.shape import shape_deviation
 
 
 @dataclass
@@ -35,6 +40,13 @@ class RewardConfig:
     # stacks pay the same for the same steepness.
     w_cliff:             float = 15.0
     cliff_tol:           int   = 1
+    # Pyramid shape (per tick): tiers by which the stacks miss the pyramid target for each
+    # block's box count (depot.shape.pyramid_targets, ring step = DepotConfig.profile_step),
+    # summed over the yard. Counts placements, releases and relocations alike. 0 = off.
+    w_shape:             float = 0.0
+    # Centre bonus (inbound): w_center x closeness of the placed stack to the block centre
+    # (depot.shape.centre_depth: 0 on the edge, 1 in the innermost ring). 0 = off.
+    w_center:            float = 0.0
 
     # Per tick: mean log(1 + age) of the containers in the yard.
     w_mean_idle:         float = 0.2
@@ -42,13 +54,14 @@ class RewardConfig:
     # overdue days outweigh a reshuffle and overdue containers are worth digging out.
     max_age:             float = 150.0
     w_overdue:           float = 1.0
-
-
-# Fields of earlier reward versions, still present in old run snapshots; ignored when loading.
-LEGACY_REWARD_FIELDS = frozenset({
-    "w_action_bonus", "w_height", "w_travel_compensate", "threshold_divisor", "w_profile",
-    "profile_step", "w_center", "w_max_idle", "w_episode_bonus", "w_full_drop",
-})
+    # Lateness scaling of the overdue charge: a box overdue_scale days past the deadline costs one
+    # more w_overdue per tick, so the latest box is the most urgent. 0 = flat charge per box.
+    overdue_scale:       float = 0.0
+    # Late bonus on release: 0 below late_onset_frac x max_age, rising linearly to w_late at
+    # max_age (and staying there), so an old box outranks travel and then a reshuffle before it
+    # is overdue. Relative to max_age, so it scales with the deadline. 0 = off (old snapshots).
+    w_late:              float = 0.0
+    late_onset_frac:     float = 0.6
 
 
 class RewardCalculator:
@@ -86,11 +99,28 @@ class RewardCalculator:
                 n_nb += 1
         return -self.config.w_cliff * excess / n_nb if n_nb else 0.0
 
+    def center_bonus(self, ba: int, r: int) -> float:
+        """Bonus for placing on stack (ba, r): w_center x its closeness to the block centre."""
+        return self.config.w_center * float(self.env.centre_depth[ba, r])
+
     # ─── Outbound ────────────────────────────────────────────────────
 
     def dwell_reward(self, dwell: float) -> float:
         """Reward for releasing an old container: w·log(1 + dwell), read before removal."""
         return self.config.w_dwell * float(np.log1p(max(0.0, float(dwell))))
+
+    def late_bonus(self, dwell: float) -> float:
+        """Reward for releasing a container near its deadline: w_late · ramp from the onset age
+        (late_onset_frac · max_age) to max_age, clamped to [0, 1]; read before removal."""
+        if self.config.w_late == 0:
+            return 0.0
+        onset = self.config.late_onset_frac * self.config.max_age
+        span = max(self.config.max_age - onset, 1e-9)
+        return self.config.w_late * float(np.clip((float(dwell) - onset) / span, 0.0, 1.0))
+
+    def release_bonus(self, dwell: float) -> float:
+        """Everything a release earns for the container's age: dwell + late bonus."""
+        return self.dwell_reward(dwell) + self.late_bonus(dwell)
 
     def travel_penalty(self, dist: float) -> float:
         return -self.config.w_travel * dist
@@ -103,15 +133,27 @@ class RewardCalculator:
 
     # ─── Per tick ────────────────────────────────────────────────────
 
+    def shape_penalty(self) -> float:
+        """Penalty for the yard's distance from the pyramid shape: w_shape x tiers off target."""
+        if self.config.w_shape == 0:
+            return 0.0
+        heights = (self.env.grid >= 0).sum(axis=3)
+        dev = shape_deviation(heights, self.env.shape_targets, self.env.shape_floor)
+        return -self.config.w_shape * float(dev.sum())
+
     def tick_penalty(self) -> float:
-        """Penalty for one tick: mean log(1 + dwell) of the yard plus one charge per container
-        past the release deadline."""
+        """Penalty for one tick: mean log(1 + dwell) of the yard plus a charge per container
+        past the release deadline (flat, or rising with lateness when overdue_scale > 0), plus
+        the pyramid shape penalty."""
         occupied = self.env.grid[self.env.grid >= 0]
         if len(occupied) == 0:
             return 0.0
-        overdue = int((occupied > self.config.max_age).sum())
-        return -(self.config.w_mean_idle * float(np.log1p(occupied).mean())
-                 + self.config.w_overdue * overdue)
+        late = occupied[occupied > self.config.max_age] - self.config.max_age
+        overdue = float(len(late))
+        if self.config.overdue_scale > 0:
+            overdue += float(late.sum()) / self.config.overdue_scale
+        return self.shape_penalty() - (self.config.w_mean_idle * float(np.log1p(occupied).mean())
+                                       + self.config.w_overdue * overdue)
 
     # ─── Per step ────────────────────────────────────────────────────
 
@@ -119,12 +161,14 @@ class RewardCalculator:
         breakdown = {
             "burial": self.burial_penalty(bl, ba, r),
             "cliff":  self.cliff_penalty(bl, ba, r),
+            "center": self.center_bonus(ba, r),
         }
         return sum(breakdown.values()), breakdown
 
     def compute_outbound_step(self, retrieved_dwell, dist, reshuffle_dists) -> tuple[float, dict]:
         breakdown = {
             "dwell":     self.dwell_reward(retrieved_dwell),
+            "late":      self.late_bonus(retrieved_dwell),
             "travel":    self.travel_penalty(dist),
             "reshuffle": self.reshuffle_penalty(reshuffle_dists),
         }

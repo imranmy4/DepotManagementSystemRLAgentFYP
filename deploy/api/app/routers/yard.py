@@ -1,9 +1,11 @@
-"""Yard view: layout, crane, every container with its dwell, and the queue size."""
+"""Yard view: layout, crane, every container with its dwell, the queue size and the deployed
+model's dwell deadline."""
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.db import operations
-from app.deps import get_session
+from app.adapter import YardConfig
+from app.deps import get_session, get_yard_config
 from app.schemas import BlockOut, Position, YardContainerOut, YardOut
 from app.settings import settings
 
@@ -11,7 +13,8 @@ router = APIRouter(prefix="/yard", tags=["yard"])
 
 
 @router.get("", response_model=YardOut)
-def yard(session: Session = Depends(get_session)):
+def yard(session: Session = Depends(get_session),
+         yard_config: YardConfig = Depends(get_yard_config)):
     now = operations.db_now(session)
     cb, cba, cr = operations.crane_position(session)
     containers = [
@@ -25,6 +28,7 @@ def yard(session: Session = Depends(get_session)):
     current = operations.order_in_progress(session)
     return YardOut(
         now=now, tick_seconds=settings.tick_seconds,
+        max_age=yard_config.reward_config.max_age,
         blocks=[BlockOut.model_validate(b) for b in operations.yard_blocks(session)],
         crane=Position(block=cb, bay=cba, row=cr, tier=0),
         containers=containers,

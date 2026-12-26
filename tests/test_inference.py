@@ -1,5 +1,8 @@
 """Tests for depot.inference.Policy loading a run and acting within the mask."""
+import dataclasses
 import os
+
+import pytest
 
 import numpy as np
 from sb3_contrib import MaskablePPO
@@ -8,7 +11,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from depot.config import dump_configs
 from depot.env import DepotEnv, DepotConfig
-from depot.inference import Policy
+from depot.inference import IncompatibleModel, Policy
 from depot.reward import RewardConfig
 
 TINY = DepotConfig(n_blocks=2, block_rows=1, n_bays=2, n_rows=2, n_tiers=2, n_ticks=5,
@@ -44,6 +47,14 @@ def test_policy_actions_respect_mask(tmp_path):
         _, _, term, trunc, _ = env.step(a)
         if term or trunc:
             env.reset()
+
+
+def test_policy_refuses_incompatible_model(tmp_path):
+    """A model trained for another observation size is refused with a clear error."""
+    _make_run(str(tmp_path))
+    bigger = dataclasses.replace(TINY, n_bays=3)
+    with pytest.raises(IncompatibleModel, match="retrain and promote"):
+        Policy.load(tmp_path, depot_config=bigger)
 
 
 def test_policy_missing_model_raises(tmp_path):

@@ -20,7 +20,6 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 DEMO_DIR = Path(__file__).resolve().parent
@@ -31,7 +30,7 @@ import sim  # noqa: E402
 from app import order_queue, worker  # noqa: E402
 from app.db.operations import OperationError  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
-from app.main import health, operation_error  # noqa: E402
+from app.main import UIFiles, health, operation_error  # noqa: E402
 from app.routers import moves, orders, yard  # noqa: E402
 from app.settings import DEPLOY_DIR  # noqa: E402
 
@@ -97,8 +96,9 @@ def system() -> sim.System:
 class BuildIn(BaseModel):
     fill: float = Field(0.5, ge=0, le=0.95)
     mode: str = Field("structured", pattern="^(structured|uniform)$")
-    age_mean: float = Field(40, ge=1, le=365)
-    age_max: int = Field(180, ge=1, le=730)
+    # Left out = the deployed model's training ages (sim.default_ages).
+    age_mean: float | None = Field(None, ge=1, le=365)
+    age_max: int | None = Field(None, ge=1, le=730)
     seed: int = Field(0, ge=0)
 
 
@@ -118,19 +118,25 @@ class StepIn(TrafficIn):
 
 @app.get("/demo/state")
 def state():
-    """Simulated day, yard and move statistics, the model, and the default daily traffic."""
+    """Simulated day, yard and move statistics, the model, and the panel's defaults (daily
+    traffic, ages of a new yard)."""
     sys_ = system()
     cfg = sys_.policy.depot_config
+    age_mean, age_max = sim.default_ages(cfg)
     return dict(day=demo.day, model=sys_.decided_by,
                 yard=[cfg.n_blocks, cfg.n_bays, cfg.n_rows, cfg.n_tiers],
-                max_in=cfg.max_in, max_out=cfg.max_out, **sim.stats(sys_))
+                max_in=cfg.max_in, max_out=cfg.max_out,
+                age_mean=age_mean, age_max=age_max, **sim.stats(sys_))
 
 
 @app.post("/demo/build")
 def build(body: BuildIn):
     """Wipe everything and start over with a pre-filled yard."""
     with demo.lock:
-        n = sim.build_yard(system(), body.fill, body.mode, body.age_mean, body.age_max, body.seed)
+        sys_ = system()
+        mean, oldest = sim.default_ages(sys_.policy.depot_config)
+        n = sim.build_yard(sys_, body.fill, body.mode, body.age_mean or mean,
+                           body.age_max or oldest, body.seed)
         demo.day, demo.rng = 0, random.Random(body.seed)
     return dict(containers=n)
 
@@ -192,8 +198,8 @@ def page():
     return html.replace("</head>", PANEL + "</head>", 1)
 
 
-app.mount("/demo/static", StaticFiles(directory=DEMO_DIR / "web"), name="demo")
-app.mount("/", StaticFiles(directory=DEPLOY_DIR / "web", html=True), name="web")
+app.mount("/demo/static", UIFiles(directory=DEMO_DIR / "web"), name="demo")
+app.mount("/", UIFiles(directory=DEPLOY_DIR / "web", html=True), name="web")
 
 
 def main():

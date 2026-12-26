@@ -14,6 +14,7 @@ come from the current config.ini).
 """
 import os
 import argparse
+from dataclasses import fields
 
 import torch
 from sb3_contrib import MaskablePPO
@@ -100,6 +101,7 @@ def policy_setup(depot, reward, train_cfg):
                       slot_context=train_cfg.slot_context,
                       slot_value_hidden=train_cfg.slot_value_hidden,
                       slot_age_scale=train_cfg.slot_age_scale,
+                      slot_position=train_cfg.slot_position,
                       max_age=reward.max_age if reward.w_overdue > 0 else None)
         return SlotPolicy, kwargs, False
     if train_cfg.policy == "mlp":
@@ -133,6 +135,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     os.makedirs(run_dir, exist_ok=True)
     tb_log = os.path.join(paths.LOGS_DIR, run_id)   # logs share the run_id, so logs <-> models match
 
+    train_cfg = configloader.resolve_age_scale(depot, train_cfg)   # 0 -> derived, pre-snapshot
     if not resume:
         # Snapshot the exact config used, so evaluation can reproduce it.
         configloader.dump_configs(os.path.join(run_dir, "config_used.ini"),
@@ -172,7 +175,7 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     # Checkpoints + their VecNormalize stats, so any checkpoint (and an aborted run) is
     # evaluable/resumable on its own.
     checkpoint_cb = CheckpointCallback(
-        save_freq=max(100_000 // train_cfg.n_envs, 1),
+        save_freq=max(train_cfg.checkpoint_freq // train_cfg.n_envs, 1),
         save_path=run_dir,
         name_prefix="depot_ppo",
         save_vecnormalize=True,
@@ -211,6 +214,26 @@ def train(depot, reward, train_cfg, total_timesteps=None, resume=None, set_curre
     return run_id
 
 
+# Settings a resumed run may change: they do not change what is learned.
+RESUME_OVERRIDES = ("total_timesteps", "device", "torch_threads")
+
+
+def resume_config(run_dir, args):
+    """(depot, reward, train_cfg) for resuming run_dir: the run's own config_used.ini, never the
+    current config.ini, plus only the RESUME_OVERRIDES given on the CLI. Raises ValueError for
+    any other override, which would change the run half-way."""
+    depot, reward = configloader.load_run_config(run_dir)
+    train_cfg = configloader.load_run_train_config(run_dir)
+    given = {f.name for dc in (DepotConfig, RewardConfig, TrainConfig) for f in fields(dc)
+             if getattr(args, f.name, None) is not None}
+    refused = sorted(given - set(RESUME_OVERRIDES))
+    if refused:
+        raise ValueError(f"--resume continues with the run's own config_used.ini; only "
+                         f"{', '.join('--' + k for k in RESUME_OVERRIDES)} may change "
+                         f"(refused: {', '.join('--' + k for k in refused)})")
+    return depot, reward, configloader.apply_cli(train_cfg, args)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Train the depot agent.")
     ap.add_argument("--smoke", action="store_true",
@@ -218,20 +241,31 @@ def main():
                          "the run is deleted afterwards (also on failure)")
     ap.add_argument("--resume", nargs="?", const="__latest__", default=None,
                     help="resume training from a run's latest checkpoint: latest run by "
-                         "default, or pass a run id / path (e.g. --resume run_20261118-190755)")
+                         "default, or pass a run id / path (e.g. --resume run_20261118-190755). "
+                         "Uses the run's own config_used.ini; only --total_timesteps, --device "
+                         "and --torch_threads may be changed"),
     # Auto-generated --field overrides for every config field.
     configloader.add_cli_args(ap, DepotConfig)
     configloader.add_cli_args(ap, RewardConfig)
     configloader.add_cli_args(ap, TrainConfig)
     args = ap.parse_args()
 
-    depot, reward, train_cfg = resolve_config(args)
-    if not args.smoke:
-        train(depot, reward, train_cfg, resume=args.resume)
+    if args.resume and args.smoke:
+        ap.error("--smoke cannot be combined with --resume (the smoke run is deleted afterwards)")
+    if args.resume:
+        run_dir = _resume_run_dir(args.resume)
+        try:
+            depot, reward, train_cfg = resume_config(run_dir, args)
+        except ValueError as e:
+            ap.error(str(e))
+        train(depot, reward, train_cfg, resume=run_dir)
         return
 
-    if args.resume:
-        ap.error("--smoke cannot be combined with --resume (the smoke run is deleted afterwards)")
+    depot, reward, train_cfg = resolve_config(args)
+    if not args.smoke:
+        train(depot, reward, train_cfg)
+        return
+
     steps = train_cfg.n_steps * train_cfg.n_envs * 2
     run_id = runs.new_run_id()
     print(f"[smoke] running for {steps} steps to verify wiring")

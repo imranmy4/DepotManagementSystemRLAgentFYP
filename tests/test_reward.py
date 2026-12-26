@@ -2,6 +2,7 @@
 import configparser
 
 import numpy as np
+import pytest
 
 from depot.config import load_dataclass
 from depot.env import DepotEnv, DepotConfig
@@ -105,6 +106,38 @@ def test_overdue_containers_charged_per_tick():
     assert env.reward_calc.tick_penalty() == -2.0
 
 
+def test_overdue_charge_scales_with_lateness():
+    env = fresh_env(RewardConfig(w_mean_idle=0.0, max_age=90, w_overdue=2.0, overdue_scale=30))
+    env.grid[:] = -1
+    env.grid[0, 0, 0, :3] = [120, 95, 10]       # 30 and 5 days late, one not overdue
+    assert np.isclose(env.reward_calc.tick_penalty(), -2.0 * (1 + 30 / 30 + 1 + 5 / 30))
+
+
+def test_shape_penalty_charges_tiers_off_the_pyramid():
+    env = fresh_env(RewardConfig(w_mean_idle=0.0, w_overdue=0.0, w_shape=0.5))
+    env.grid[:] = -1
+    env.grid[0, :, :, :3] = 1
+    env.grid[0, 1:3, 1:3, 3] = 1                                # 52 boxes, exact pyramid
+    assert np.isclose(env.reward_calc.tick_penalty(), 0.0)
+    env.grid[0, 1:3, 1:3, 3] = -1
+    env.grid[0, 0, :, 3] = 1                                    # same count, extra row on an edge
+    assert np.isclose(env.reward_calc.tick_penalty(), -0.5 * 8)
+
+
+def test_shape_penalty_off_by_default():
+    env = fresh_env()
+    assert env.reward_calc.config.w_shape == 0 and env.reward_calc.shape_penalty() == 0.0
+
+
+def test_center_bonus_on_inner_ring_only():
+    env = fresh_env(RewardConfig(w_center=1.5))
+    env.grid[:] = -1
+    _, centre = env.reward_calc.compute_inbound_step(0, 1, 1)
+    _, edge = env.reward_calc.compute_inbound_step(0, 0, 2)
+    assert centre["center"] == 1.5 and edge["center"] == 0.0
+    assert fresh_env().reward_calc.center_bonus(1, 1) == 0.0      # off by default
+
+
 def test_every_skipped_tick_is_penalised():
     """A step that ends several ticks pays the idle penalty of each, as containers age."""
     env = fresh_env(RewardConfig(w_mean_idle=1.0), n_ticks=30)
@@ -147,7 +180,7 @@ def test_cliff_penalty_tower():
 def test_outbound_step_has_no_shape_term():
     env = fresh_env()
     _, breakdown = env.reward_calc.compute_outbound_step(10, 2, [0])
-    assert set(breakdown) == {"dwell", "travel", "reshuffle"}
+    assert set(breakdown) == {"dwell", "late", "travel", "reshuffle"}
 
 
 def test_cliff_ignores_other_blocks():
@@ -171,9 +204,33 @@ def test_cliff_same_cost_corner_edge_centre():
     assert costs == [-15.0, -15.0, -15.0], costs
 
 
-def test_old_snapshot_with_removed_fields_loads():
+def test_unknown_reward_setting_is_refused():
+    """A typo or a removed term in a config must fail loudly, not be ignored."""
     parser = configparser.ConfigParser()
-    parser["reward"] = {"w_burial": "2.0", "w_height": "0.0", "threshold_divisor": "100",
-                        "w_action_bonus": "0.0", "w_max_idle": "0.0"}
-    cfg = load_dataclass(RewardConfig, parser, "reward")
-    assert cfg.w_burial == 2.0
+    parser["reward"] = {"w_burial": "2.0", "w_height": "0.0"}
+    with pytest.raises(KeyError, match="w_height"):
+        load_dataclass(RewardConfig, parser, "reward")
+
+
+def test_late_bonus_ramps_from_onset_to_deadline():
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, late_onset_frac=0.6,
+                                               max_age=150)).reward_calc
+    assert rc.late_bonus(0) == 0.0 and rc.late_bonus(90) == 0.0       # below / at the onset
+    assert np.isclose(rc.late_bonus(120), 1.5)                          # halfway: half of w_late
+    assert np.isclose(rc.late_bonus(150), 3.0)                          # deadline: one reshuffle
+    assert np.isclose(rc.late_bonus(400), 3.0)                          # capped after it
+
+
+def test_late_bonus_scales_with_the_deadline():
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, late_onset_frac=0.6,
+                                               max_age=14)).reward_calc
+    assert rc.late_bonus(8) == 0.0                                      # onset 0.6 x 14 = 8.4 d
+    assert np.isclose(rc.late_bonus(14), 3.0)
+
+
+def test_late_bonus_off_by_default_and_in_outbound_breakdown():
+    assert RewardConfig().w_late == 0.0                                 # old snapshots unchanged
+    rc = DepotEnv(DepotConfig(), RewardConfig(w_late=3.0, max_age=150)).reward_calc
+    total, parts = rc.compute_outbound_step(150, 0, [])
+    assert np.isclose(parts["late"], 3.0)
+    assert np.isclose(total, parts["dwell"] + 3.0)

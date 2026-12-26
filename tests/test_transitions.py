@@ -144,6 +144,25 @@ def test_full_episode_runs_to_termination():
     print(f"Full episode ran to termination in {steps} steps ✓")
 
 
+def test_episode_end_is_truncated_not_terminated():
+    """n_ticks is a training cut-off, not the end of the depot: PPO bootstraps the last state."""
+    env = fresh_env(n_ticks=3)
+    terminated = truncated = False
+    while not (terminated or truncated):
+        mask = env.action_masks()
+        _, _, terminated, truncated, _ = env.step(int(np.flatnonzero(mask)[0]))
+    assert truncated and not terminated
+    assert env.tick >= env.config.n_ticks
+
+
+def test_tick_not_in_observation():
+    """Scalars are mode, crane (3), occupancy, mean and std age: tick does not change the obs."""
+    env = fresh_env(n_ticks=30)
+    obs = env._get_obs()
+    env.tick += 7
+    assert np.array_equal(obs, env._get_obs())
+
+
 if __name__ == "__main__":
     test_inbound_places_at_lowest_free_tier()
     test_inbound_decrements_queue()
@@ -192,3 +211,71 @@ def test_age_mean_drawn_per_episode():
         means.append(env.ep_age_mean)
     assert min(means) < 25 and max(means) > 70 and all(5 <= m <= 90 for m in means)
     assert env.grid.max() <= 365 + 1
+
+
+def test_warmstart_inverted_pairs():
+    """Each affected stack has exactly one adjacent pair swapped; contents and fill unchanged."""
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(warmstart=0.6, warmstart_age_mean=40, warmstart_age_max=365,
+                               warmstart_inverted_max=1.0, max_in=0, max_out=0, n_ticks=1))
+    shares = []
+    for seed in range(10):
+        env.reset(seed=seed)
+        g = env.grid
+        occ = g >= 0
+        assert (occ[..., 1:] <= occ[..., :-1]).all()                 # still filled bottom-up
+        inv = occ[..., 1:] & occ[..., :-1] & (g[..., 1:] > g[..., :-1])
+        assert (inv.sum(axis=3) <= 1).all()                          # at most one pair per stack
+        multi = occ.sum(axis=3) >= 2
+        shares.append((inv.sum(axis=3)[multi] > 0).mean())
+    assert max(shares) > 0.3 and min(shares) < max(shares)           # drawn per episode
+
+
+def test_warmstart_inverted_off_keeps_stacks_sorted():
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(warmstart=0.6, warmstart_age_mean=40, warmstart_inverted_max=0.0))
+    env.reset(seed=3)
+    g = env.grid
+    both = (g[..., 1:] >= 0) & (g[..., :-1] >= 0)
+    assert (g[..., 1:][both] <= g[..., :-1][both]).all()
+
+
+def test_episode_length_drawn_per_episode():
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(n_ticks=5, n_ticks_max=9, max_in=2, max_out=2))
+    lengths = set()
+    for seed in range(30):
+        env.reset(seed=seed)
+        assert 5 <= env.ep_n_ticks <= 9
+        lengths.add(env.ep_n_ticks)
+        done = False
+        while not done:
+            _, _, te, tr, _ = env.step(int(np.flatnonzero(env.action_masks())[0]))
+            done = te or tr
+        assert tr and env.tick >= env.ep_n_ticks
+    assert len(lengths) > 2
+
+
+def test_defaults_keep_fixed_length_and_no_reverting_demand():
+    from depot.env import DepotConfig, DepotEnv
+    env = DepotEnv(DepotConfig(n_ticks=7))                 # old snapshots: features off
+    env.reset(seed=0)
+    assert env.ep_n_ticks == 7 and env.ep_target_fill == 0.0
+
+
+def test_demand_reverts_towards_target_fill():
+    """From a nearly full and from an empty yard, the fill moves towards the target."""
+    from depot.env import DepotConfig, DepotEnv
+    for start in (0.9, 0.0):
+        env = DepotEnv(DepotConfig(warmstart=start, warmstart_age_mean=20, n_ticks=80,
+                                   max_in=10, max_out=10, demand_target_fill=0.5,
+                                   demand_pull=2.0))
+        ends = []
+        for seed in range(5):
+            env.reset(seed=seed)
+            done = False
+            while not done:
+                _, _, te, tr, _ = env.step(int(np.flatnonzero(env.action_masks())[0]))
+                done = te or tr
+            ends.append((env.grid >= 0).mean())
+        assert abs(np.mean(ends) - 0.5) < abs(start - 0.5) - 0.2

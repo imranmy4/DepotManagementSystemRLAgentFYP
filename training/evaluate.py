@@ -9,7 +9,7 @@ depot.inference.Policy, which applies its observation handling from training; re
 reported are the raw env rewards for every policy.
 
 Output:
-  1. SUMMARY — one row per policy (Random, FIFO, Nearest, Planner, Agent) with the headline
+  1. SUMMARY — one row per policy (Random, FIFO, Nearest, Planner, NoDig, Agent) with the headline
      metrics; '*' marks the best value in each column.
   2. AGENT vs BEST BASELINE — for each metric, the agent against whichever baseline did
      best on it, with the % difference and a ✓/✗.
@@ -26,13 +26,15 @@ import os
 import sys
 import argparse
 import dataclasses
+import time
 import numpy as np
 
 from depot import config as configloader, runs
-from baselines import random_action, fifo_action, nearest_action, planner_action
+from baselines import random_action, fifo_action, nearest_action, nodig_action, planner_action
 from depot.config import load_run_config
 from depot.env import DepotEnv, DepotConfig
 from depot.inference import Policy
+from depot.shape import centre_minus_edge, shape_deviation
 
 
 @dataclasses.dataclass
@@ -44,8 +46,6 @@ class EvalConfig:
     stress_fills: str = "0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,0.95"
     stress_age_means: str = "30,90"
     stress_age_max: float = 365.0  # cap on pre-filled ages in the --stress grid
-    # Planner baseline: the pyramid height cap drops this many tiers per ring towards the edge.
-    planner_profile_step: int = 1
 
 
 def _floats(text):
@@ -56,7 +56,7 @@ METRIC_KEYS = ["reward", "inbound", "outbound", "crane_travel",
                "reshuffles", "digs", "yard_dwell", "occ_ratio",
                "same_block", "adj_block", "far_block",
                "block_runs", "age_rank", "dwell_out", "overdue",
-               "full_stacks", "empty_stacks", "cliffs", "height_std"]
+               "full_stacks", "empty_stacks", "cliffs", "height_std", "pyr_dev", "centre_edge"]
 
 
 def _outbound_metrics(env, action):
@@ -91,7 +91,8 @@ def _yard_mean_dwell(env):
 
 def _layout_metrics(env):
     """Stack-shape snapshot: % stacks at max height, % empty stacks, % of in-block
-    neighbour pairs with a height gap > cliff_tol, and std of stack heights."""
+    neighbour pairs with a height gap > cliff_tol, std of stack heights, tiers per stack off
+    the pyramid target (depot.shape.shape_deviation) and centre-minus-edge height."""
     h = (env.grid >= 0).sum(axis=3)                                  # (B, Ba, R)
     gaps = np.concatenate([np.abs(np.diff(h, axis=1)).ravel(),       # bay neighbours
                            np.abs(np.diff(h, axis=2)).ravel()])      # row neighbours
@@ -99,7 +100,9 @@ def _layout_metrics(env):
     return {"full_stacks": 100.0 * (h == env.H).mean(),
             "empty_stacks": 100.0 * (h == 0).mean(),
             "cliffs": 100.0 * (gaps > tol).mean() if gaps.size else 0.0,
-            "height_std": float(h.std())}
+            "height_std": float(h.std()),
+            "pyr_dev": float(shape_deviation(h, env.shape_targets, env.shape_floor).sum()) / h.size,
+            "centre_edge": centre_minus_edge(h, env.Ba, env.R)}
 
 
 def run_episode(env, choose_action, seed):
@@ -114,6 +117,7 @@ def run_episode(env, choose_action, seed):
     dwell_samples, occ_samples = [], []
     layout_samples = []
     done = False
+    tick = env.tick
     while not done:
         action = choose_action(env, obs)
         m = _outbound_metrics(env, action)
@@ -139,11 +143,16 @@ def run_episode(env, choose_action, seed):
                 n_far += 1
         else:                                  # an inbound placement
             n_in += 1
-        dwell_samples.append(_yard_mean_dwell(env))
-        occ = env.grid[env.grid >= 0]
-        overdue_samples.append(100.0 * float((occ > max_age).mean()) if occ.size else 0.0)
-        occ_samples.append((env.grid >= 0).sum() / env.grid.size)
-        layout_samples.append(_layout_metrics(env))
+        # Yard state once per day (tick), not per action: busy days would otherwise count more.
+        # A step that skips quiet days counts once per day it covered.
+        n_days = env.tick - tick
+        tick = env.tick
+        if n_days > 0:
+            occ = env.grid[env.grid >= 0]
+            dwell_samples += [_yard_mean_dwell(env)] * n_days
+            overdue_samples += [100.0 * float((occ > max_age).mean()) if occ.size else 0.0] * n_days
+            occ_samples += [(env.grid >= 0).sum() / env.grid.size] * n_days
+            layout_samples += [_layout_metrics(env)] * n_days
         done = term or trunc
     return {
         "reward": reward,
@@ -162,7 +171,8 @@ def run_episode(env, choose_action, seed):
         "dwell_out": dwell_out,
         "overdue": float(np.mean(overdue_samples)) if overdue_samples else 0.0,
         **{k: float(np.mean([s[k] for s in layout_samples])) if layout_samples else 0.0
-           for k in ("full_stacks", "empty_stacks", "cliffs", "height_std")},
+           for k in ("full_stacks", "empty_stacks", "cliffs", "height_std", "pyr_dev",
+                     "centre_edge")},
     }
 
 
@@ -203,6 +213,8 @@ def performance(res):
         "empty%":     float(res["empty_stacks"].mean()),
         "cliff%":     float(res["cliffs"].mean()),
         "h_std":      float(res["height_std"].mean()),
+        "pyr_dev":    float(res["pyr_dev"].mean()),
+        "c_minus_e":  float(res["centre_edge"].mean()),
     }
 
 
@@ -217,10 +229,29 @@ def make_agent_policies(depot_config, run_dir):
     except FileNotFoundError:
         return {}, None
 
-    def choose(env, obs):
-        return policy.act(env, obs)
+    latencies = []
 
+    def choose(env, obs):
+        # Timed as the deployed system calls it (depot.inference.Policy.act builds the
+        # observation and the mask itself), for the decision-time report (NFR2a).
+        t0 = time.perf_counter()
+        action = policy.act(env)
+        latencies.append(time.perf_counter() - t0)
+        return action
+
+    choose.latencies = latencies
+    choose.device = str(policy.model.device)
     return {"Agent": choose}, policy.model_name
+
+
+def _print_latency(choose):
+    """Per-decision time of the agent (NFR2a): mean, median, 95th percentile and max, in ms."""
+    ms = 1000.0 * np.asarray(choose.latencies)
+    if ms.size == 0:
+        return
+    print(f"\nDecision time (NFR2a) — {ms.size} agent decisions on {choose.device}: "
+          f"mean {ms.mean():.2f} ms, median {np.median(ms):.2f} ms, "
+          f"95th pct {np.percentile(ms, 95):.2f} ms, max {ms.max():.2f} ms")
 
 # Headline metrics: (perf key, column label, unit/explanation, higher_is_better, fmt)
 SUMMARY_COLS = [
@@ -228,12 +259,13 @@ SUMMARY_COLS = [
     ("reshuffle%", "Reshuffles",   "extra crane moves per 100 retrievals",      False, "{:.1f}"),
     ("dig_rate%",  "Dig rate %",   "% of retrievals that needed digging",       False, "{:.1f}"),
     ("travel/out", "Travel",       "crane distance per retrieval (bl+bay+row)", False, "{:.2f}"),
-    ("yard_dwell", "Idle ticks",   "mean age of containers in the yard",        False, "{:.2f}"),
+    ("yard_dwell", "Idle ticks",   "mean age of containers in the yard, per day", False, "{:.2f}"),
+    ("dwell_out",  "Release age",  "mean age of the containers released",       None,  "{:.1f}"),
     ("cliff%",     "Cliffs %",     "neighbour stacks > cliff_tol tiers apart",  False, "{:.1f}"),
     ("full%",      "Full stacks %", "stacks at max height",                     False, "{:.1f}"),
     ("overdue%",   "Overdue %",    "containers past the release deadline",      False, "{:.1f}"),
 ]
-BASELINES = ["Random", "FIFO", "Nearest", "Planner"]
+BASELINES = ["Random", "FIFO", "Nearest", "Planner", "NoDig"]
 # Trade-off view (key, label, higher_is_better=None: context, not a goal by itself, fmt).
 TRADEOFF_COLS = [("batch_len", "batch length", None, "{:.2f}"),
                  ("age_rank%", "age rank %", None, "{:.1f}"),
@@ -274,7 +306,7 @@ def _verdict(perf, agent="Agent"):
     wins = 0
     names = [b for b in BASELINES if b in perf]
     for k, lab, unit, hib, fmt in SUMMARY_COLS:
-        if k == "reward":
+        if k == "reward" or hib is None:       # context columns have no better direction
             continue
         best_b = (max if hib else min)(names, key=lambda b: perf[b][k])
         a, b = perf[agent][k], perf[best_b][k]
@@ -289,28 +321,30 @@ def _verdict(perf, agent="Agent"):
         mark = "✓ better" if better else ("= tie" if np.isclose(a, b) else "✗ worse ")
         print(f"  {mark}  {lab:<14} Agent {fmt.format(a):>7} vs {best_b:<8} {fmt.format(b):>7}"
               f"  ({rel})  — {unit}")
-    print(f"\n  Agent beats the best baseline on {wins} of {len(SUMMARY_COLS) - 1} operational metrics.")
+    n_goals = sum(1 for k, _, _, hib, _ in SUMMARY_COLS if k != "reward" and hib is not None)
+    print(f"\n  Agent beats the best baseline on {wins} of {n_goals} operational metrics.")
 
 
-def stress_scenarios(eval_cfg):
+def stress_scenarios(eval_cfg, depot_reverts=False):
     """[(name, DepotConfig overrides)]: fixed pre-fill levels with sorted, long-tailed ages
     (the conditions the agent is trained on), per-episode randomisation off."""
     return [(f"fill {int(round(f * 100))}% age {m:g}",
              dict(warmstart=f, warmstart_aged=0.0, warmstart_age_mean=m,
-                  warmstart_age_mean_max=0.0, warmstart_age_max=eval_cfg.stress_age_max))
+                  warmstart_age_mean_max=0.0, warmstart_age_max=eval_cfg.stress_age_max,
+                  demand_target_fill=f if depot_reverts else 0.0))
             for m in _floats(eval_cfg.stress_age_means)
             for f in _floats(eval_cfg.stress_fills)]
 
 
-def _baseline_policies(eval_cfg):
+def _baseline_policies():
     """Fresh baseline policies with a fixed tie-break RNG (recreate per scenario)."""
     rng = np.random.default_rng(0)
-    step = eval_cfg.planner_profile_step
     return {
         "Random":  lambda env, obs: random_action(env, rng),
         "FIFO":    lambda env, obs: fifo_action(env, rng),
         "Nearest": lambda env, obs: nearest_action(env, rng),
-        "Planner": lambda env, obs: planner_action(env, rng, step),
+        "Planner": lambda env, obs: planner_action(env, rng),
+        "NoDig":   lambda env, obs: nodig_action(env, rng),
     }
 
 
@@ -325,9 +359,15 @@ def _run_all(policies, depot_config, reward_config, n_episodes):
 
 
 def _describe_yard(d):
+    length = (f"{d.n_ticks}-{d.n_ticks_max}" if d.n_ticks_max > d.n_ticks else f"{d.n_ticks}")
+    hi = d.demand_target_fill_max
+    target = ""
+    if d.demand_target_fill > 0:
+        span = f"-{hi:.0%}" if hi > d.demand_target_fill else ""
+        target = f", demand reverts to fill {d.demand_target_fill:.0%}{span}"
     return (f"{d.n_blocks} blocks ({d.block_rows}x{d.n_blocks // d.block_rows}) x "
             f"{d.n_bays} bays x {d.n_rows} rows x {d.n_tiers} tiers, "
-            f"{d.n_ticks} ticks/episode")
+            f"{length} ticks/episode{target}")
 
 
 def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
@@ -346,9 +386,11 @@ def _print_matrix(title, scen_perf, key, fmt, higher_is_better):
 
 def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_policies, model_name):
     n = args.episodes or eval_cfg.stress_n_episodes
-    scenarios = stress_scenarios(eval_cfg)
+    # A run trained with mean-reverting demand keeps each scenario's yard at its fill level.
+    scenarios = stress_scenarios(eval_cfg, depot_reverts=depot_config.demand_target_fill > 0)
     fixed = dataclasses.replace(depot_config, warmstart_max=0.0, warmstart_aged=0.0,
-                                demand_jitter=0)
+                                demand_jitter=0, warmstart_inverted_max=0.0, n_ticks_max=0,
+                                demand_target_fill_max=0.0)
     print("=" * 78)
     print(f"STRESS TEST — {len(scenarios)} scenarios x "
           f"{n} episodes (same demand for every policy within a scenario)")
@@ -364,7 +406,7 @@ def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_polic
     cols = [(k, lab, hib, fmt) for k, lab, _, hib, fmt in SUMMARY_COLS]
     for i, (name, delta) in enumerate(scenarios, 1):
         depot = dataclasses.replace(fixed, **delta)
-        policies = {**_baseline_policies(eval_cfg), **agent_policies}
+        policies = {**_baseline_policies(), **agent_policies}
         _, perf = _run_all(policies, depot, reward_config, n)
         scen_perf[name] = perf
         _print_table(f"[{i}/{len(scenarios)}] {name}  "
@@ -374,7 +416,7 @@ def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_polic
     print("\n" + "=" * 78)
     print("OVERVIEW — every scenario at a glance (* = best policy in the row)")
     for key, lab, unit, hib, fmt in SUMMARY_COLS:
-        if key == "reward":
+        if key == "reward" or hib is None:
             continue
         arrow = "higher" if hib else "lower"
         _print_matrix(f"{lab} — {unit} ({arrow} is better)", scen_perf, key, fmt, hib)
@@ -385,7 +427,8 @@ def run_stress(args, eval_cfg, run_dir, depot_config, reward_config, agent_polic
     if "Agent" in agent_policies:
         print("\nAGENT vs PLANNER — metrics where the agent is better, per scenario")
         print("-" * 78)
-        metrics = [(k, lab, hib) for k, lab, _, hib, _ in SUMMARY_COLS if k != "reward"]
+        metrics = [(k, lab, hib) for k, lab, _, hib, _ in SUMMARY_COLS
+                   if k != "reward" and hib is not None]
         for scen, perf in scen_perf.items():
             a, p = perf["Agent"], perf["Planner"]
             wins = [lab for k, lab, hib in metrics
@@ -439,7 +482,7 @@ def main():
         return
 
     n = args.episodes or eval_cfg.n_episodes
-    policies = {**_baseline_policies(eval_cfg), **agent_policies}
+    policies = {**_baseline_policies(), **agent_policies}
     results, perf = _run_all(policies, depot_config, reward_config, n)
 
     d = depot_config
@@ -459,7 +502,8 @@ def main():
     print("=" * 78)
 
     # 1 — headline summary
-    print("\nSUMMARY  (* = best in column; Reward ↑ higher is better, everything else ↓ lower)")
+    print("\nSUMMARY  (* = best in column; Reward ↑ higher is better, Release age is context, "
+          "everything else ↓ lower)")
     for _, lab, unit, _, _ in SUMMARY_COLS:
         print(f"  {lab:<14} {unit}")
     _print_table("", perf, [(k, lab, hib, fmt) for k, lab, _, hib, fmt in SUMMARY_COLS])
@@ -469,6 +513,7 @@ def main():
     # 2 — verdict
     if "Agent" in perf:
         _verdict(perf)
+        _print_latency(agent_policies["Agent"])
 
     # 3 — details
     print("\n" + "=" * 78)
@@ -486,7 +531,9 @@ def main():
                  "age rank 100 = oldest in yard)", perf, TRADEOFF_COLS)
     _print_table("Yard shape (time-averaged)", perf,
                  [("full%", "full %", False, "{:.1f}"), ("empty%", "empty %", False, "{:.1f}"),
-                  ("cliff%", "cliffs %", False, "{:.1f}"), ("h_std", "height std", False, "{:.2f}")])
+                  ("cliff%", "cliffs %", False, "{:.1f}"), ("h_std", "height std", False, "{:.2f}"),
+                  ("pyr_dev", "off pyramid", False, "{:.3f}"),
+                  ("c_minus_e", "centre-edge", True, "{:.2f}")])
     print()
 
 

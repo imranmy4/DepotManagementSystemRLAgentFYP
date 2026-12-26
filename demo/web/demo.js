@@ -67,8 +67,8 @@ card.innerHTML = `
       <label>Ages
         <select id="demo-mode"><option value="structured">structured</option>
           <option value="uniform">uniform</option></select></label>
-      <label>Mean age (d) <input id="demo-age-mean" type="number" min="1" max="365" value="40"></label>
-      <label>Max age (d) <input id="demo-age-max" type="number" min="1" max="730" value="180"></label>
+      <label>Mean age (d) <input id="demo-age-mean" type="number" min="1" max="365" value="10"></label>
+      <label>Max age (d) <input id="demo-age-max" type="number" min="1" max="730" value="60"></label>
       <label>Seed <input id="demo-seed" type="number" min="0" value="0"></label>
     </div>
     <button type="button" id="demo-build" class="danger">Build yard (wipes everything)</button>
@@ -154,5 +154,7 @@ refreshStats().then(s => {
   if (!s) return;
   $('demo-max-in').value = s.max_in;
   $('demo-max-out').value = s.max_out;
+  $('demo-age-mean').value = s.age_mean;
+  $('demo-age-max').value = s.age_max;
 });
 setInterval(() => { if (!timer) refreshStats(); }, 5000);

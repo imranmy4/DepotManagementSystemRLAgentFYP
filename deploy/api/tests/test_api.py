@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import order_queue
-from app.adapter import YardConfig, decide
+from app.adapter import YardConfig, decide, decide_with_reasons
 from app.db.operations import plan_moves, start_order
 from app.deps import get_redis, get_session, get_yard_config
 from app.main import app
@@ -149,6 +149,32 @@ def test_reject_refused_after_a_confirmed_move(stacked, yard):
     assert res.status_code == 409 and "confirmed" in res.json()["detail"]
 
 
+def test_abort_after_a_confirmed_move(stacked, yard):
+    order_id = stacked.post("/orders/outbound", json={}).json()["order_id"]
+    plan(yard, order_id, OUT_BOTTOM_0)
+    assert stacked.post(f"/orders/{order_id}/abort", json={"reason": "x"}).status_code == 409
+    first = stacked.get(f"/orders/{order_id}").json()["moves"][0]
+    stacked.post(f"/moves/{first['move_id']}/confirm")
+    assert stacked.post(f"/orders/{order_id}/abort", json={"reason": ""}).status_code == 422
+    body = stacked.post(f"/orders/{order_id}/abort", json={"reason": "crane fault"}).json()
+    assert body["status"] == "aborted" and body["reject_reason"] == "crane fault"
+    assert stacked.get("/orders/current").json() is None
+    detail = stacked.get(f"/orders/{order_id}").json()
+    assert [m["status"] for m in detail["moves"]] == ["done"]
+
+
+def test_order_detail_shows_the_explanation(stacked, yard):
+    order_id = stacked.post("/orders/outbound", json={}).json()["order_id"]
+    order = start_order(yard, order_id, "test-model")
+    moves, why = decide_with_reasons(yard, StubPolicy(OUT_BOTTOM_0 + 2), order)
+    plan_moves(yard, order_id, moves, explanation=why)
+    body = stacked.get(f"/orders/{order_id}").json()
+    assert body["explanation"]["candidates"][0]["chosen"] is True
+    assert body["explanation"]["candidates"][0]["pos"] == [0, 0, 0, 2]
+    gate = stacked.get("/orders/current").json()
+    assert gate["explanation"] == body["explanation"]
+
+
 def test_override_outbound(stacked, yard):
     order_id = stacked.post("/orders/outbound", json={}).json()["order_id"]
     plan(yard, order_id, OUT_BOTTOM_0 + 2)                 # model: C, the top container
@@ -211,3 +237,4 @@ def test_yard_view(stacked, yard):
     assert {c["container_no"] for c in y["containers"]} == {A, B, C}
     assert all(c["dwell_ticks"] >= 3 for c in y["containers"])
     assert y["crane"]["tier"] == 0 and y["queued"] == 1 and y["in_progress"] is None
+    assert y["max_age"] == StubPolicy.reward_config.max_age

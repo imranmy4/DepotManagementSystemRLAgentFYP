@@ -2,8 +2,8 @@
 an order, and turns the decision into crane moves for operations.plan_moves.
 
     policy = load_policy(session)                  # deployed model + layout check
-    moves = decide(session, policy, order)         # -> list[PlannedMove]
-    plan_moves(session, order.order_id, moves)
+    moves, why = decide_with_reasons(session, policy, order)   # -> moves + explanation
+    plan_moves(session, order.order_id, moves, explanation=why)
 
     yard = load_yard_config(session)               # layout + reward only, no network (API)
     moves = plan_override(session, yard, order, container_no=... | stack=...)
@@ -28,9 +28,8 @@ from app.db.operations import (
 from app.db.seed import LayoutMismatch, layout_diff
 from app.settings import settings
 
-# Tick fed to the policy: the observation still contains it, and the middle of a training
-# episode avoids end-of-episode behaviour (until tick is removed from the observation).
-DEPLOY_TICK = 15
+# Candidates kept in an order's explanation (the depot asked to see 3-5 options per move).
+N_CANDIDATES = 3
 
 
 class NoValidAction(RuntimeError):
@@ -78,7 +77,6 @@ def build_env(session: Session, policy: Policy | YardConfig, order_type: OrderTy
     for c in current_yard(session):
         env.grid[c.pos] = dwell_ticks(c.arrived_at, now, settings.tick_seconds)
     env.crane_pos = np.array(crane_position(session), dtype=np.int32)
-    env.tick = DEPLOY_TICK
     inbound = order_type == OrderType.INBOUND
     env.mode = 0 if inbound else 1
     env.n_in_remaining, env.n_out_remaining = (1, 0) if inbound else (0, 1)
@@ -102,13 +100,57 @@ def action_to_moves(env: DepotEnv, action: int) -> list[PlannedMove]:
     return moves
 
 
-def decide(session: Session, policy: Policy, order: Order) -> list[PlannedMove]:
-    """Let the policy choose where to store / which container to release for `order`."""
+def trained_age_limit(depot_config: DepotConfig) -> int:
+    """Oldest container age (ticks) the model saw in training: the oldest pre-filled age plus
+    the longest episode."""
+    return int(depot_config.warmstart_age_max + max(depot_config.n_ticks, depot_config.n_ticks_max))
+
+
+def explain(env: DepotEnv, policy: Policy, action: int, k: int = N_CANDIDATES) -> dict:
+    """Why the policy chose `action`: its top-k candidates with the probability it gave each and
+    the facts it weighs (outbound: age, crane travel, containers on top; inbound: tier, age of
+    the oldest container below), plus a note when containers are older than the model was
+    trained on (their ages are outside what it learned from). JSON-ready."""
+    heights = (env.grid >= 0).sum(axis=3)
+    candidates = []
+    for a, prob in policy.ranked(env, k):
+        kind, *pos = env.decode_action(a)
+        pos = [int(x) for x in pos]
+        c = dict(chosen=a == action, probability=round(prob, 4))
+        if kind == "outbound":
+            bl, ba, r, h = pos
+            c.update(pos=pos, age=int(env.grid[bl, ba, r, h]),
+                     travel=int(env.crane_dist(env.crane_pos, (bl, ba, r))),
+                     on_top=int(heights[bl, ba, r] - 1 - h))
+        else:
+            bl, ba, r = pos
+            below = env.grid[bl, ba, r][env.grid[bl, ba, r] >= 0]
+            c.update(pos=[bl, ba, r, int(heights[bl, ba, r])],
+                     oldest_below=int(below.max()) if below.size else None)
+        candidates.append(c)
+    limit = trained_age_limit(env.config)
+    n_old = int((env.grid > limit).sum())
+    return dict(candidates=candidates, age_limit=limit, n_beyond_age_limit=n_old,
+                age_warning=(f"{n_old} container(s) older than the model's training range "
+                             f"({limit} days); review its suggestion") if n_old else None)
+
+
+def decide_with_reasons(session: Session, policy: Policy, order: Order
+                        ) -> tuple[list[PlannedMove], dict]:
+    """Let the policy choose where to store / which container to release for `order`; returns
+    the crane moves and the explanation of the choice (see explain)."""
     env = build_env(session, policy, order.type)
     if not env.action_masks().any():
         raise NoValidAction("yard is full" if order.type == OrderType.INBOUND
                             else "no container in the yard")
-    return action_to_moves(env, policy.act(env))
+    action = policy.act(env)
+    why = explain(env, policy, action)
+    return action_to_moves(env, action), why
+
+
+def decide(session: Session, policy: Policy, order: Order) -> list[PlannedMove]:
+    """Crane moves of the policy's choice for `order` (decide_with_reasons without the reasons)."""
+    return decide_with_reasons(session, policy, order)[0]
 
 
 def plan_override(session: Session, yard: Policy | YardConfig, order: Order, *,

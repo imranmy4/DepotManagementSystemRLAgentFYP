@@ -37,8 +37,8 @@ no advance knowledge of future arrivals or departures, and compare it against st
   announced in advance), so the problem is partially observable.
 - Containers are anonymous to the model: it sees only where they are and how long they have been
   in the yard (dwell). Real container numbers live in the database, not in the model.
-- Episodes start from a yard already in operation: 0–95 % full, with long-tailed ages
-  (up to 365 days) sorted oldest at the bottom of each stack.
+- Episodes start from a yard already in operation: 0–95 % full, with long-tailed ages (most boxes
+  young, a few well past the release deadline) sorted oldest at the bottom of each stack.
 
 **Observation:** occupancy and dwell for every slot, per-stack summaries (height, top and
 oldest dwell, distance from the crane), per-block oldest dwell, and yard-level scalars.
@@ -49,13 +49,14 @@ enough free space elsewhere to move the containers above the target). Costs such
 learned from the reward, not forbidden by the mask.
 
 **Reshuffling:** the agent picks *what* to retrieve; the containers on top are moved by an
-external MinMax heuristic (Caserta et al., 2009), which puts each one where it buries nothing
-more urgent, preferring nearby blocks.
+external rule. It extends the MinMax heuristic (Caserta et al., 2009): each container goes where it
+buries nothing more urgent, preferring safe stack heights and nearby blocks.
 
 **Reward** (`depot/reward.py`, weights in `configs/config.ini`): penalties for reshuffles
 (scaled by how far the container is moved), crane travel, burying old containers, cliffs between
-neighbouring stacks (stability), the average age of the yard each day, and containers past a
-release deadline; a bonus for releasing old containers.
+neighbouring stacks (stability), blocks that stray from a pyramid shape, the average age of the yard
+each day, and containers past a release deadline; bonuses for releasing old containers, rising as the
+deadline approaches.
 
 **Learning:** MaskablePPO (sb3-contrib) with VecNormalize, and a custom per-slot scoring network
 (`depot/policy.py`): the same small network scores every stack (placement) and every slot
@@ -63,19 +64,23 @@ release deadline; a bonus for releasing old containers.
 Trained on GPU for 10M steps (about 2 hours), 3 random seeds.
 
 **Evaluation** (`training/evaluate.py`): every policy plays the same seeded episodes (a paired
-comparison) against four baselines: Random, FIFO (oldest out), Nearest (closest to the crane),
-and **Planner**, a strong hand-written heuristic that uses the reward's own weights. The main
-benchmark is a **stress grid**: 22 scenarios (fill 0–95 % × mean age 30 / 90 days).
+comparison) against five baselines: Random, FIFO (oldest out), Nearest (closest to the crane),
+**Planner**, a strong hand-written heuristic that uses the reward's own weights, and **NoDig**, the
+same heuristic without reshuffles. The main
+benchmark is a **stress grid**: 22 scenarios (yard fill 0–95 % × a younger and an older yard).
 
 ## Results
 
 Results will be added here for the final model. Until then, run the benchmark yourself:
 `python training/evaluate.py --stress` (see [training/README.md](training/README.md)).
 
-**Known limitations:** the cost priorities (how many days of age are worth one reshuffle or one
-block of crane travel) are being re-checked with a domain expert and may change the reward. The
-30-day episode is still treated as a hard end rather than a time limit. Both are planned for the
-next retrain.
+**Known limitations:**
+- The cost priorities (how many days of age are worth one reshuffle or one block of crane travel) come
+  from one industry collaborator; other depots may rank them differently. They are settings, but
+  changing them needs a retrain.
+- The yard layout is simplified: identical blocks, and every stack can be reached from above.
+- Demand per slot is higher than in the depot we visited, chosen to reproduce its typical length of stay.
+- The final model (3 seeds) has not been trained yet.
 
 ---
 
@@ -84,7 +89,7 @@ next retrain.
 ```
 depot/        core package shared by training and deployment: environment, reward, reshuffler,
               policy network, config handling, run folders, model loading (inference)
-training/     train, evaluate (incl. baselines and the stress grid), promote a run → see training/README.md
+training/     train, evaluate (incl. baselines and the stress grid), significance test, promote a run → see training/README.md
 deploy/       the deployable system: FastAPI API, worker, database (Alembic), web UI, Docker → see deploy/README.md
 demo/         demo server: the deployed system plus a control-tower panel (gate traffic, yard builder, time skip, autoplay)
 configs/      config.ini: every environment, reward, training and evaluation setting
@@ -129,6 +134,7 @@ python training/train.py --seed 1           # any setting can be overridden on t
 training/tensorboard.sh                     # learning curves of the latest run
 python training/evaluate.py                 # agent vs baselines, 50 episodes
 python training/evaluate.py --stress        # the benchmark: 22 scenarios
+python training/significance.py             # paired significance test, agent vs baselines
 ```
 
 ### Test
@@ -160,6 +166,6 @@ builder (which wipes the yard).
 ## Configuration
 
 All settings live in `configs/config.ini` (`[depot]` yard and demand, `[reward]` weights,
-`[train]` PPO and network, `[eval]` benchmark). Precedence: code defaults < `config.ini` <
+`[train]` PPO and network, `[eval]` benchmark, `[significance]` test). Precedence: code defaults < `config.ini` <
 command line (`--<setting> value`). Each training run saves the exact configuration it used next
 to the model, and evaluation and deployment always load a model together with its own settings.

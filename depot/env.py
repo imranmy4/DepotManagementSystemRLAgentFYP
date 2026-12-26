@@ -4,7 +4,8 @@ from gymnasium import spaces
 from dataclasses import dataclass
 
 from depot.reward import RewardConfig, RewardCalculator
-from depot.reshuffle import MinMaxReshuffler
+from depot.reshuffle import RESHUFFLERS
+from depot.shape import centre_depth, profile_caps, pyramid_targets
 
 @dataclass
 class DepotConfig:
@@ -16,6 +17,9 @@ class DepotConfig:
     n_rows:   int = 4
     n_tiers:  int = 6
     n_ticks:  int = 30   # episode length in ticks (1 tick = 1 day)
+    # n_ticks_max > n_ticks -> each episode's length is drawn uniformly in [n_ticks, n_ticks_max]
+    # (a window into a continuing yard: the episode end is a cut-off, see step). Else fixed.
+    n_ticks_max: int = 0
     max_in:   int = 5    # inbound containers per tick, drawn uniformly from 0..max_in
     max_out:  int = 5    # outbound orders per tick, drawn uniformly from 0..max_out
     # Fraction of yard capacity (0.0–1.0) to pre-fill at reset, spread flat across stacks.
@@ -31,6 +35,14 @@ class DepotConfig:
     # Each episode shifts max_in and max_out independently by U{-j..j} (min 1), so the
     # agent sees inbound-heavy and outbound-heavy periods.
     demand_jitter: int = 0
+    # Mean-reverting demand (a continuing yard hovers around a typical occupancy instead of
+    # drifting to full or empty): each episode draws a target fill in
+    # [demand_target_fill, demand_target_fill_max] (fixed if max <= min); every tick the inbound
+    # cap is scaled by 1 + demand_pull * (target - fill) and the outbound cap by
+    # 1 - demand_pull * (target - fill), clipped to [0, 2]. demand_target_fill 0 = off.
+    demand_target_fill: float = 0.0
+    demand_target_fill_max: float = 0.0
+    demand_pull: float = 2.0
     # Warmstart ages in non-"aged" episodes: long-tailed (exponential with this mean, capped at
     # warmstart_age_max) and sorted per stack oldest at the bottom, as stacks build up over time.
     # 0 = all ages 0.
@@ -39,6 +51,18 @@ class DepotConfig:
     # warmstart_age_mean_max > warmstart_age_mean -> each episode's age mean is drawn uniformly
     # in that range (young to old yards).
     warmstart_age_mean_max: float = 0.0
+    # Past relocations: each episode draws a share in [0, warmstart_inverted_max] of the sorted
+    # warmstart stacks (2+ containers) that get one adjacent pair swapped, so an older container
+    # sits directly above a younger one. 0 = fully sorted stacks.
+    warmstart_inverted_max: float = 0.0
+    # Stack-shape preference (pyramid > flat > outer-ring-heavy > towers): a stack's height cap is
+    # n_tiers in the block's innermost ring and drops this many tiers per ring towards the edge
+    # (depot.shape.profile_caps). The same step shapes the pyramid target of reward w_shape
+    # (depot.shape.pyramid_targets). 0 = no cap, flat target.
+    profile_step: int = 1
+    # Where blocking containers are moved on a retrieval: "minmax" (Caserta et al. 2009, the
+    # original) or "ranked" (MinMax extended with distance and stack shape; depot.reshuffle).
+    reshuffler: str = "minmax"
 
 
 class DepotEnv(gym.Env):
@@ -54,6 +78,14 @@ class DepotEnv(gym.Env):
         assert c.block_rows >= 1 and self.B % c.block_rows == 0, \
             f"n_blocks={self.B} not divisible by block_rows={c.block_rows}"
         self.block_cols = self.B // c.block_rows
+        # Per-stack shape geometry of one block (same for every block): pyramid height caps and
+        # closeness to the block centre (0 edge .. 1 innermost ring).
+        self.stack_caps = profile_caps(self.Ba, self.R, self.H, c.profile_step)
+        self.centre_depth = centre_depth(self.Ba, self.R)
+        # Pyramid target heights per box count of a block, and their unavoidable deviation
+        # (reward w_shape and the shape metrics).
+        self.shape_targets, self.shape_floor = pyramid_targets(self.Ba, self.R, self.H,
+                                                               c.profile_step)
 
         # Action space sizes
         self.n_inbound  = self.B * self.Ba * self.R
@@ -69,7 +101,7 @@ class DepotEnv(gym.Env):
         n_grid_ch    = 2   # occupancy, dwell
         n_stack_feat = 4   # height, top_dwell, max_dwell, dist_to_cr
         max_d_size   = self.B
-        scalar_size  = 8   # mode, tick, crane_pos(3), occ, mean_d, std_d
+        scalar_size  = 7   # mode, crane_pos(3), occ, mean_d, std_d (no tick: see step)
         self.obs_size = (n_grid_ch * grid_size
                          + n_stack_feat * stack_size
                          + max_d_size + scalar_size)
@@ -87,13 +119,19 @@ class DepotEnv(gym.Env):
         # Internal env state (initialised properly in reset)
         self.grid = None
         self.mode = 0
+        # Day counter: ends the episode at ep_n_ticks and bounds quiet-day skipping; not observed.
         self.tick = 0
+        # Per-episode conditions (redrawn in reset by _draw_episode_conditions).
+        self.ep_n_ticks = c.n_ticks
+        self.ep_target_fill = 0.0
         self.n_in_remaining  = 0
         self.n_out_remaining = 0
         self.crane_pos = np.array([0, 0, 0], dtype=np.int32)
 
         self.reward_calc = RewardCalculator(reward_config or RewardConfig(), self)
-        self.reshuffler  = MinMaxReshuffler(self)
+        assert c.reshuffler in RESHUFFLERS, \
+            f"reshuffler={c.reshuffler!r}, choose one of {sorted(RESHUFFLERS)}"
+        self.reshuffler  = RESHUFFLERS[c.reshuffler](self)
         self._tick_penalty = 0.0   # idle + overdue penalty of the ticks ended this step
 
     def _get_obs(self) -> np.ndarray:
@@ -107,7 +145,7 @@ class DepotEnv(gym.Env):
         - top_dwell: age of the topmost container
         - max_dwell: age of the oldest container
         - dist_to_cr: crane distance from the stack to the crane's current position
-        Scalars (8): mode (0 inbound / 1 outbound), tick, crane position (bl, ba, r),
+        Scalars (7): mode (0 inbound / 1 outbound), crane position (bl, ba, r),
         occupancy ratio, mean and std of the ages in the yard
         Per block (B): age of the oldest container in the block
         """
@@ -159,7 +197,6 @@ class DepotEnv(gym.Env):
             max_dwell.flatten(),
             dist_to_cr.flatten(),
             [float(self.mode)],
-            [float(self.tick)],
             self.crane_pos.astype(np.float32),
             [occ_ratio],
             [mean_d],
@@ -213,7 +250,7 @@ class DepotEnv(gym.Env):
         self._warmstart_yard()  # optionally pre-fill the yard (episode warmstart)
 
         # Draw the first actionable tick's demand, skipping ticks with nothing to do
-        while self.tick < self.config.n_ticks:
+        while self.tick < self.ep_n_ticks:
             self._draw_new_tick_demand()
             if self._resolve_mode():
                 break
@@ -239,6 +276,15 @@ class DepotEnv(gym.Env):
         self.ep_age_mean = float(c.warmstart_age_mean)
         if c.warmstart_age_mean_max > c.warmstart_age_mean:
             self.ep_age_mean = float(rng.uniform(c.warmstart_age_mean, c.warmstart_age_mean_max))
+        self.ep_inverted = 0.0
+        if c.warmstart_inverted_max > 0:
+            self.ep_inverted = float(rng.uniform(0.0, c.warmstart_inverted_max))
+        self.ep_n_ticks = c.n_ticks
+        if c.n_ticks_max > c.n_ticks:
+            self.ep_n_ticks = int(rng.integers(c.n_ticks, c.n_ticks_max + 1))
+        self.ep_target_fill = float(c.demand_target_fill)
+        if c.demand_target_fill > 0 and c.demand_target_fill_max > c.demand_target_fill:
+            self.ep_target_fill = float(rng.uniform(c.demand_target_fill, c.demand_target_fill_max))
 
     def _warmstart_yard(self):
         """Pre-fill the yard flat to this episode's warmstart fraction (0.0–1.0).
@@ -247,7 +293,8 @@ class DepotEnv(gym.Env):
         at most 1, the remainder placed on a random subset of stacks), filling bottom-up.
         Ages: random in [0, n_ticks) per slot when this episode is "aged" (see
         _draw_episode_conditions); otherwise long-tailed and sorted oldest-at-the-bottom when
-        warmstart_age_mean > 0, else all 0. Uses self.np_random, so a given reset seed
+        warmstart_age_mean > 0, else all 0. Sorted stacks then get this episode's share of
+        inverted pairs (see _invert_pairs). Uses self.np_random, so a given reset seed
         reproduces the same warmstart for every policy (paired-fair in evaluation).
         """
         frac = min(1.0, max(0.0, self.ep_warmstart))
@@ -276,7 +323,22 @@ class DepotEnv(gym.Env):
         grid = np.where(occupied, ages, -1).astype(np.int32)
         if not self.ep_warmstart_aged and c.warmstart_age_mean > 0:
             grid = -np.sort(-grid, axis=3)      # descending per stack: oldest at the bottom
+            self._invert_pairs(grid)
         self.grid = grid
+
+    def _invert_pairs(self, grid):
+        """Swap one random adjacent pair in this episode's share of the stacks with 2+ containers
+        (in place), as past relocations would: an older container ends up above a younger one."""
+        if self.ep_inverted <= 0.0:
+            return
+        heights = (grid >= 0).sum(axis=3)
+        stacks = np.argwhere(heights >= 2)
+        n = int(round(self.ep_inverted * len(stacks)))
+        if n == 0:
+            return
+        for bl, ba, r in stacks[self.np_random.permutation(len(stacks))[:n]]:
+            h = int(self.np_random.integers(0, heights[bl, ba, r] - 1))
+            grid[bl, ba, r, [h, h + 1]] = grid[bl, ba, r, [h + 1, h]]
 
     def step(self, action: int):
         decoded = self.decode_action(action)
@@ -301,8 +363,10 @@ class DepotEnv(gym.Env):
             reward += self._tick_penalty
             breakdown["tick_penalty"] = self._tick_penalty
 
-        terminated = self.tick >= self.config.n_ticks
-        truncated = False
+        # The episode length is a training cut-off, not the end of the depot: truncated (not
+        # terminated) lets PPO bootstrap the value of the final state instead of treating it as 0.
+        terminated = False
+        truncated = self.tick >= self.ep_n_ticks
 
         info = {"reward_breakdown": breakdown}
 
@@ -383,9 +447,16 @@ class DepotEnv(gym.Env):
         return self._yard_occupancy() >= self.grid.size
 
     def _draw_new_tick_demand(self):
-        """Sample inbound/outbound counts for a new tick."""
-        self.n_in_remaining  = int(self.np_random.integers(0, self.ep_max_in + 1))
-        self.n_out_remaining = int(self.np_random.integers(0, self.ep_max_out + 1))
+        """Sample inbound/outbound counts for a new tick: uniform in [0, cap], the caps leaning
+        towards the episode's target fill when mean-reverting demand is on."""
+        cap_in, cap_out = self.ep_max_in, self.ep_max_out
+        if self.ep_target_fill > 0:
+            fill = self._yard_occupancy() / self.grid.size
+            lean = self.config.demand_pull * (self.ep_target_fill - fill)
+            cap_in = int(round(cap_in * float(np.clip(1 + lean, 0.0, 2.0))))
+            cap_out = int(round(cap_out * float(np.clip(1 - lean, 0.0, 2.0))))
+        self.n_in_remaining  = int(self.np_random.integers(0, cap_in + 1))
+        self.n_out_remaining = int(self.np_random.integers(0, cap_out + 1))
 
     def _resolve_mode(self) -> bool:
         """
@@ -428,7 +499,7 @@ class DepotEnv(gym.Env):
         Retrieve container at (bl, ba, r, h).
         Relocates containers above target via MinMax.
         Returns (crane Manhattan distance, per-relocation block distances, relocation moves
-        as returned by MinMaxReshuffler.relocate_above).
+        as returned by Reshuffler.relocate_above).
         """
         assert self.grid[bl, ba, r, h] >= 0, f"Slot ({bl},{ba},{r},{h}) is empty"
 
@@ -450,7 +521,7 @@ class DepotEnv(gym.Env):
 
     def plan_relocations(self, bl: int, ba: int, r: int, h: int) -> list:
         """Relocations the reshuffler would make to retrieve (bl, ba, r, h), without changing
-        the grid. Same move tuples as MinMaxReshuffler.relocate_above."""
+        the grid. Same move tuples as Reshuffler.relocate_above."""
         saved = self.grid
         self.grid = saved.copy()
         try:
@@ -468,7 +539,7 @@ class DepotEnv(gym.Env):
         """End the current tick, then skip ticks with nothing actionable (empty draws, or
         demand the yard can't serve) until one has demand or the episode ends."""
         self._end_tick()
-        while self.tick < self.config.n_ticks:
+        while self.tick < self.ep_n_ticks:
             self._draw_new_tick_demand()
             if self._resolve_mode():
                 return
